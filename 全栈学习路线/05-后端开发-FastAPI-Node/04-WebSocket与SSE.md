@@ -10,14 +10,15 @@ prerequisites:
   - 第 02~03 篇
 goals:
   - 理解长连接选型与实现
-  - 用 FastAPI 写 WebSocket 聊天 + Redis 跨进程
+  - 用 FastAPI 写 WebSocket 聊天（房间/私聊/在线列表）+ Redis 跨进程
   - 写 SSE 流式 AI 回复接口
+  - 跑通 y-websocket 协作后端（承接 04 章白板 Phase 2）
 outputs:
   - 实时通知
 prev: "[[03-认证授权]]"
 next: "[[05-Node与Hono]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-11-28
 ---
 
 # 第 04 篇 · WebSocket 与 SSE：让服务端"主动说话"
@@ -200,14 +201,72 @@ async def subscribe_loop():
 
 发消息走 `fan_out`，启动时 `asyncio.create_task(subscribe_loop())`。每个进程自己只管本地连接，跨进程靠 Redis。
 
+## 7.5 私聊与在线用户列表（项目 B 的两块拼图）
+
+§4 的 ConnectionManager 只有 `room → set[ws]`，能广播但**没法定向发给某个人**——私聊、
+@提醒、"TA 正在输入"都缺一张反向索引表。补上：
+
+```python
+class ChatManager:
+    def __init__(self):
+        self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
+        self.user_sockets: dict[int, set[WebSocket]] = defaultdict(set)  # uid → 连接（一人多端）
+
+    async def join(self, room: str, ws: WebSocket, uid: int):
+        await ws.accept()
+        self.rooms[room].add(ws)
+        self.user_sockets[uid].add(ws)
+
+    def leave(self, room: str, ws: WebSocket, uid: int):
+        self.rooms[room].discard(ws)
+        self.user_sockets[uid].discard(ws)
+        if not self.user_sockets[uid]:
+            del self.user_sockets[uid]
+
+    async def send_to_user(self, uid: int, message: dict):
+        for ws in list(self.user_sockets.get(uid, ())):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                self.user_sockets[uid].discard(ws)
+
+manager = ChatManager()
+```
+
+**私聊 = 两人专属房间**。约定房间名 `dm:{min_id}:{max_id}`（排序保证同一对人只有一个房间），
+建房时校验成员恰好两人；或者干脆用 `send_to_user` 定向推 + 双方各自落库，更简单。
+
+**在线列表（presence）用 Redis，不用内存**——多进程下内存表只看得见本进程的连接：
+
+```python
+import time   # 上面 §7 的 redis 段没引，这里补上
+
+async def presence_heartbeat(uid: int):
+    while True:
+        await redis.zadd("presence", {str(uid): time.time()})
+        await asyncio.sleep(20)
+
+async def online_users() -> list[int]:
+    cutoff = time.time() - 60          # 60 秒没心跳视为掉线
+    await redis.zremrangebyscore("presence", 0, cutoff)
+    return [int(u) for u in await redis.zrange("presence", 0, -1)]
+```
+
+连接建立时 `asyncio.create_task(presence_heartbeat(uid))`，断开时 `zrem`；
+上下线变化 broadcast 一个 `{"type": "presence", "online": [...]}` 事件即可。
+已读未读是纯数据层：消息表加 `seq`，用户-会话表记 `last_read_seq`，未读数 = `count(seq > last_read_seq)`——建表查询留给你（W10 任务书）。
+
 ## 8. SSE：服务端单向流
 
 SSE = HTTP 响应永远不结束，每条事件一行 `data: ...\n\n`。浏览器原生 `EventSource` 自动重连。
 
 ```python
-from fastapi import APIRouter
+import time
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 import asyncio, json
+
+router = APIRouter()   # §3 用 app.websocket 演示，本章实战统一挂 router（main.py include_router）
 
 @router.get("/sse/clock")
 async def clock():
@@ -215,7 +274,11 @@ async def clock():
         while True:
             yield f"data: {json.dumps({'now': time.time()})}\n\n"
             await asyncio.sleep(1)
-    return StreamingResponse(gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )   # X-Accel-Buffering: no —— Nginx 默认缓冲响应体，不加这个头 SSE 会"攒一批再吐"
 ```
 
 事件可命名 + id：
@@ -244,7 +307,12 @@ uv add anthropic
 ```
 
 ```python
+from pydantic import BaseModel
 from anthropic import AsyncAnthropic
+
+class ChatIn(BaseModel):
+    prompt: str
+
 client = AsyncAnthropic()  # 读 ANTHROPIC_API_KEY
 
 @router.post("/chat/stream")
@@ -278,17 +346,24 @@ SSE 优势常被低估：能复用 HTTP 中间件、CDN、鉴权；HTTP/2 下还
 ## 11. 文件上传 + 静态文件
 
 ```python
+from pathlib import Path
+from uuid import uuid4
 from fastapi import UploadFile, File
+
+UPLOAD_DIR = Path("./uploads").resolve()
 
 @router.post("/upload")
 async def upload(file: UploadFile = File(...)):
     if file.size and file.size > 10 * 1024 * 1024:
         raise HTTPException(413, "too large")
-    path = f"./uploads/{file.filename}"
-    with open(path, "wb") as f:
+    # ⚠️ filename 是用户输入：Path(...).name 剥掉目录成分，防 "../../etc/passwd" 路径穿越
+    safe_name = Path(file.filename or "file").name
+    dest = UPLOAD_DIR / f"{uuid4().hex}-{safe_name}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open("wb") as f:
         while chunk := await file.read(1024 * 1024):
             f.write(chunk)
-    return {"path": path, "size": file.size}
+    return {"path": str(dest.relative_to(UPLOAD_DIR)), "size": file.size}
 ```
 
 静态目录：
@@ -298,7 +373,80 @@ from fastapi.staticfiles import StaticFiles
 app.mount("/static", StaticFiles(directory="static"), name="static")
 ```
 
-大文件分片：前端切块（5MB / 块）+ 各自带 `chunk_index / total / upload_id`，全收到后合并。或直接走 S3 `multipart_upload` 让客户端直传，后端只签 URL。
+大文件分片：前端切块（5MB / 块）+ 各自带 `chunk_index / total / upload_id`，全收到后合并。或直接走 S3 兼容的 Multipart Upload（`CreateMultipartUpload` → 逐块 presigned PUT → `CompleteMultipartUpload`）让客户端直传，后端只签 URL——MinIO / R2 / OSS 都是这套 API。
+
+## 11.5 承接 04 章：y-websocket 协作后端
+
+> 📌 **还债点**：[[全栈学习路线/04-前端框架-React/00-React总纲|04 章总纲]]的白板项目 Phase 2 写了
+> 「多人实时同步（Yjs + y-websocket）」，并注明**依赖本章后端**。这一节就是那笔账——
+> 好消息是：**官方 y-websocket server 开箱即用，你本章学的 WS / Redis 知识足够把它跑起来并讲明白**。
+
+Yjs 是 CRDT 库：客户端各持一份文档状态，本地改完自动合并，**不需要中心服务器裁决冲突**。
+服务器只做两件事：转发更新（update）、按需存快照（snapshot）。
+
+```bash
+mkdir yjs-server && cd yjs-server
+npm i y y-websocket            # 稳定线：Yjs v13 + y-websocket
+npm i @y/websocket-server      # 服务端（从 y-websocket 拆出来的可 fork 后端）
+```
+
+```bash
+# 一行起内存版 server（默认 1234 端口；README 实测口径 2026-11）
+HOST=0.0.0.0 PORT=1234 npx y-websocket
+```
+
+持久化：旧版 `y-websocket@1.5` 的 demo server 用 `PERSIST=1` / `PERSIST_TO_REDIS` 环境变量；
+服务端拆到 `@y/websocket-server` 后改成**编程式钩子**：
+
+```js
+// server.mjs —— 给 server 挂持久化钩子
+import * as Y from "yjs";
+import { setPersistence } from "@y/websocket-server/utils";
+
+const store = new Map();   // 教学用内存版；真实场景换 SQLite/Redis/PG
+setPersistence({
+  fetch: async (docName, ydoc) => {
+    const saved = store.get(docName);
+    if (saved) ydoc.applyUpdate(saved);
+  },
+  storeUpdate: async (docName, update) => {
+    const ydoc = store.get(docName) ?? new Y.Doc();
+    ydoc.applyUpdate(update);
+    store.set(docName, Buffer.from(ydoc.encodeStateAsUpdate()));
+  },
+});
+```
+
+生产要持久化 + 鉴权 + 水平扩展，官方推荐直接用 **Hocuspocus**（`@hocuspocus/server`，
+带 SQLite/Redis 适配器）或 **YHub**——别自己造。
+
+前端（04 章白板 Phase 1 的画布状态）接入：
+
+```js
+import * as Y from "yjs";
+import { WebsocketProvider } from "y-websocket";
+
+const ydoc = new Y.Doc();
+const provider = new WebsocketProvider("ws://localhost:1234", "whiteboard-room-1", ydoc);
+
+// 把笔画存进 Y.Array —— 每个 push 自动同步给房间内所有人
+const strokes = ydoc.getArray("strokes");
+strokes.observe(event => redraw(event));   // 远端改动 → 重绘画布
+
+function addStroke(points) {
+  strokes.push([points]);                   // 本地写，无需自己发 WS 消息
+}
+```
+
+要理解的四件事（都能用本章知识解释）：
+
+1. **协议不同**：y-websocket 在 WS 帧上跑 Yjs 自己的二进制 sync/awareness 协议——这就是 §1 说的"双向 + 二进制 → WebSocket"的实例，JSON 房间广播那套（§5）做不了 CRDT 同步
+2. **awareness**：多人光标/选区是 ephemeral 状态，走 awareness 通道，不进文档历史
+3. **持久化**：上面 `setPersistence` 钩子（或旧版 `PERSIST=1` 落 leveldb）；跨进程分发靠服务端的 PubSub 适配器（§7 的 Redis 思路，Hocuspocus 已实现）
+4. **鉴权**：`y-websocket` 支持自定义 `params`（如 `?token=`），或自己包一层 `WebSocketServer` 在 connection 里验 JWT（§5 的做法）
+
+**别手写 CRDT**——那是 08 章读源码的级别。本章验收：两个浏览器开同一房间，A 画一笔 B 立刻看到、
+刷新后还在（持久化生效）、断网重连后状态自动对齐。跑通了，04 章白板 Phase 2 的前端也就有了后端。
 
 ## 实战：实时聊天 + AI 流式问答
 
@@ -307,9 +455,9 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 2. `POST /chat/stream` — SSE 流式 AI 回复
 
 bonus：
-- WS 收到的消息持久化到 PostgreSQL（第 02 篇已学）
+- WS 收到的消息持久化：先用第 02 篇的 SQLite + SQLModel 建消息表（PostgreSQL 到第 07 篇 TestContainers 才真正碰到，原理 06 章细讲）
 - 上线时拉最近 50 条历史
-- "正在输入..." 提示（broadcast typing 事件）
+- "正在输入..." 提示（broadcast typing 事件，走 §5 的房间广播）
 
 跑两个 uvicorn 进程（端口 8000 / 8001），前端连 8000，后端用 Redis 转发，两边都收到——这才叫"过了横向扩展这一关"。
 
@@ -318,11 +466,14 @@ bonus：
 - [ ] 看懂 WebSocket 握手报文
 - [ ] FastAPI 写 echo / 房间聊天
 - [ ] ConnectionManager 处理掉队连接
+- [ ] 私聊：uid→连接反查表 + 两人房间建模
+- [ ] 在线列表：Redis presence 心跳 + 掉线剔除
 - [ ] WebSocket 鉴权（query / first message 任选）
 - [ ] 心跳保活逻辑两端都有
 - [ ] 跨两个进程跑 Redis Pub/Sub 广播
-- [ ] SSE clock 端点正常自动重连
+- [ ] SSE clock 端点正常自动重连（带 X-Accel-Buffering 头）
 - [ ] AI 流式接口跑通，前端 token 一字一字出
+- [ ] y-websocket server 跑起来，两浏览器同房间协作同步（04 章白板 Phase 2 验收）
 - [ ] 三种长连接选型能口述
 
 下周：去 Node 那边走一遭，看看同样的事 Hono 怎么做。

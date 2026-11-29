@@ -10,15 +10,15 @@ prerequisites:
   - JS / TS 基础
   - 第 02 篇
 goals:
-  - 理解 Node 事件循环与 libuv
+  - 理解 Node 事件循环与 libuv，知道 cluster 多进程与 worker_threads 的分工
   - 熟悉 Express / Fastify / Hono / Elysia 现代生态
-  - 用 Hono + Drizzle 实现一份与 FastAPI 等价的 API
+  - 用 Hono + Drizzle 实现一份与 FastAPI 等价的 API（app.route 模块化 + vitest 测试）
 outputs:
   - 同款 API
 prev: "[[04-WebSocket与SSE]]"
 next: "[[06-限流缓存日志]]"
 created: 2026-06-19
-updated: 2026-06-19
+updated: 2026-11-28
 ---
 
 # 第 05 篇 · Node 与 Hono：另一种"母语"，同一种工艺
@@ -37,6 +37,11 @@ updated: 2026-06-19
 ## 2. 三大基础模块
 
 ```js
+// fs：常规读写（ promise 版）
+import { readFile, writeFile } from "node:fs/promises";
+const text = await readFile("config.json", "utf8");
+await writeFile("out.txt", "hello");
+
 // Buffer：处理二进制
 const buf = Buffer.from("hello", "utf8");  // <Buffer 68 65 6c 6c 6f>
 
@@ -54,7 +59,33 @@ bus.on("login", user => console.log("welcome", user));
 bus.emit("login", { id: 1 });
 ```
 
-Stream 三种：Readable / Writable / Duplex（双工，如 Socket）/ Transform（边读边变）。
+Stream 四种：Readable / Writable / Duplex（双工，如 Socket）/ Transform（边读边变）。
+
+## 2.5 cluster：单线程怎么吃满多核
+
+Node 执行 JS 是单线程的，8 核机器上跑一个 node 进程只用一个核。两条路：**多进程（cluster）**
+或 **worker_threads（共享内存场景）**。Web 服务用前者——§3 之后你部署的每个 Hono 服务都靠它：
+
+```js
+// cluster.js
+import cluster from "node:cluster";
+import os from "node:os";
+import process from "node:process";
+
+if (cluster.isPrimary) {
+  const n = os.cpus().length;
+  for (let i = 0; i < n; i++) cluster.fork();       // 每个核一个 worker
+  cluster.on("exit", w => cluster.fork());          // 挂了自动补
+} else {
+  // 每个 worker 里起你的 HTTP 服务；同一端口由 OS 在进程间分发连接
+  import("./server.js");
+}
+```
+
+要点：worker 之间**不共享内存**，所以上一章 WebSocket 的内存 ConnectionManager 在多进程下
+各管各的——这正是第 04 篇 Redis Pub/Sub 存在的理由（两条知识在这里咬合）。生产上更常见的
+做法是让 **Nginx / Caddy / Fly 多 machine** 去分发，或者用 PM2 的 cluster 模式，
+`node:cluster` 至少要知道原理。CPU 密集任务（图像、加解密）才用 `worker_threads`。
 
 ## 3. 现代 Node 项目脚手架
 
@@ -162,7 +193,8 @@ const route = app.post(
 );
 
 // 导出端点类型，前端 npm 包共享
-export type AppType = typeof route;
+// ⚠️ 实际项目导出的是组装后的根 app（typeof app），不是单个 route——见 §8.5
+export type AppType = typeof app;
 ```
 
 前端：
@@ -206,6 +238,9 @@ app.onError((err, c) => {
 });
 ```
 
+> 这里 `access_token` 顶层形状是通用示例；做 Conduit 时按规范返 `{"user": {"token": ...}}`，
+> 错误体也换成 `{"errors": {...}}`——见 §8.5 的对齐写法。
+
 ## 8. Drizzle ORM
 
 类型友好的 SQL builder + migration，比 Prisma 轻、比裸 SQL 安全。
@@ -215,10 +250,10 @@ pnpm add drizzle-orm postgres
 pnpm add -D drizzle-kit
 ```
 
-`db/schema.ts`：
+`db/schema.ts`（注意关注 / 点赞是**多对多**，要中间表）：
 
 ```ts
-import { pgTable, serial, text, timestamp, integer } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, timestamp, integer, boolean, primaryKey } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
@@ -231,9 +266,16 @@ export const articles = pgTable("articles", {
   id: serial("id").primaryKey(),
   title: text("title").notNull(),
   body: text("body").notNull(),
+  published: boolean("published").notNull().default(false),
   authorId: integer("author_id").references(() => users.id).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+// 多对多：谁关注了谁 / 谁赞了哪篇 —— Conduit 的 follows & favorites 都是这形状
+export const follows = pgTable("follows", {
+  followerId: integer("follower_id").references(() => users.id).notNull(),
+  followeeId: integer("followee_id").references(() => users.id).notNull(),
+}, (t) => [primaryKey({ columns: [t.followerId, t.followeeId] })]);
 ```
 
 `db/client.ts`：
@@ -241,25 +283,139 @@ export const articles = pgTable("articles", {
 ```ts
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import * as schema from "./schema";          // ← 别漏，传进 drizzle() 才有关系查询能力
 
 const sql = postgres(process.env.DATABASE_URL!);
 export const db = drizzle(sql, { schema });
 ```
 
-查询：
+`drizzle.config.ts`（没有它 drizzle-kit 不知道扫哪）：
 
 ```ts
-import { eq, desc } from "drizzle-orm";
+import { defineConfig } from "drizzle-kit";
+
+export default defineConfig({
+  schema: "./db/schema.ts",
+  out: "./drizzle",
+  dialect: "postgresql",
+  dbCredentials: { url: process.env.DATABASE_URL! },
+});
+```
+
+查询（五种基本动作）：
+
+```ts
+import { eq, desc, and } from "drizzle-orm";
 
 const list = await db.select().from(articles).orderBy(desc(articles.createdAt)).limit(20);
 const one  = await db.select().from(articles).where(eq(articles.id, 42));
+const mine = await db.select().from(articles).where(
+  and(eq(articles.authorId, uid), eq(articles.published, true)));   // 多条件
 const inserted = await db.insert(articles).values({ title, body, authorId }).returning();
+await db.update(articles).set({ title: "new" }).where(eq(articles.id, 42));
+await db.delete(articles).where(eq(articles.id, 42));
 ```
 
 迁移：`pnpm drizzle-kit generate` → `pnpm drizzle-kit migrate`。
 
-## 9. WebSocket / SSE in Hono
+## 8.5 模块化：app.route() 拆出 Conduit 的形状
 
+§5~§8 的示例都挂在扁平 `app` 上——demo 可以，RealWorld 十几个端点必须拆。
+Hono 的模块化和 Express Router 同思路，且**类型可合并**：
+
+```ts
+// routes/auth.ts
+import { Hono } from "hono";
+export const auth = new Hono()
+  .post("/login", async c => c.json({ user: { token: await makeJwt(c) } }))
+  .post("/register", async c => c.json({ user: {} }, 201));
+
+// routes/articles.ts
+import { Hono } from "hono";
+export const articles = new Hono()
+  .get("/", c => c.json({ articles: await listArticles() }))
+  .get("/slug/:slug", c => c.json({ article: await bySlug(c.req.param("slug")) }))
+  .use("/:slug", authGuard)                      // 子树挂守卫
+  .delete("/:slug", c => c.body(null, 204));
+
+// index.ts —— 组装 + 导出合并后的类型给前端 hc
+import { Hono } from "hono";
+import { auth } from "./routes/auth";
+import { articles } from "./routes/articles";
+
+export const app = new Hono()
+  .route("/api/users", auth)
+  .route("/api/articles", articles);
+
+export type AppType = typeof app;   // 前端 hc<AppType> 能看到全部端点
+```
+
+> ⚠️ 前端 RPC 类型要拿 **`typeof app`（组装后的根）**，不是单个 route——只导出
+> `typeof route` 前端只能看到一个模块的端点。
+
+**错误响应对齐 Conduit 规范**：RealWorld 要求 `{"errors": {"body": ["can't be blank"]}}` +
+422/401/403/404，和 FastAPI 默认的 `{"detail": [...]}` 形状不同。在 `onError` 里统一转换，
+否则官方 Hurl 测试集过不了（第 07 篇辨析框有对照表）：
+
+```ts
+app.onError((err, c) => {
+  if (err instanceof ZodError)
+    return c.json({ errors: { body: err.issues.map(i => i.message) } }, 422);
+  console.error(err);
+  return c.json({ errors: { body: ["internal error"] } }, 500);
+});
+```
+
+密码哈希（§实战要求 bcryptjs）：
+
+```ts
+import bcrypt from "bcryptjs";
+const hash = await bcrypt.hash(password, 10);
+const ok = await bcrypt.compare(password, hash);
+```
+
+## 8.8 Hono 测试：vitest + app.request()（不用起服务器）
+
+Hono 的 `app` 本身就是 fetch handler，测试**无需 listen 端口**，直接喂 Request——
+这是第 07 篇 pytest 那套的 TS 对应物（章验收要求 Hono 版也能工作，测试是它的一部分）：
+
+```bash
+pnpm add -D vitest
+```
+
+```ts
+// tests/conduit.test.ts
+import { describe, expect, it } from "vitest";
+import { app } from "../index";
+
+describe("conduit shape", () => {
+  it("login returns user.token（注意是规范形状，不是顶层 access_token）", async () => {
+    const res = await app.request("/api/users/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user: { email: "a@b.c", password: "Passw0rd!" } }),
+    });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(typeof data.user.token).toBe("string");
+  });
+
+  it("delete 返回 204 空 body", async () => {
+    const res = await app.request("/api/articles/foo", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer <token>" },
+    });
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe("");
+  });
+});
+```
+
+跑：`pnpm exec vitest run`（文件要命名 `*.test.ts`，vitest 默认只收 `.test/.spec`）。
+带 DB 的用例把 `DATABASE_URL` 指到 Docker 里的 Postgres，每个测试文件 `beforeAll` 建表
+`drizzle-kit push` 即可——对应第 07 篇 TestContainers 的轻量版。
+
+## 9. WebSocket / SSE in Hono
 Node adapter 下 WebSocket：
 
 ```ts
@@ -301,7 +457,8 @@ Hono 同一份代码可部署到 CF Workers——免费、全球节点、冷启�
 
 ```bash
 pnpm add -D wrangler
-pnpm wrangler deploy src/index.ts
+pnpm wrangler init          # 生成 wrangler.toml，main 指向 src/index.ts
+pnpm wrangler deploy        # 入口以 wrangler.toml 的 main 为准
 ```
 
 适合 API gateway / 鉴权 / SSR 边缘渲染；重数据/长连接用回 Node。
@@ -335,9 +492,12 @@ bun --watch src/index.ts
 
 - [ ] 能口述 Node 事件循环六大阶段
 - [ ] 用 Stream + pipeline 处理过一个大文件
+- [ ] 说清 cluster 和 worker_threads 各治什么问题
 - [ ] 用 Hono + Zod 写过 5+ 端点
 - [ ] 端到端类型 `hc<AppType>` 跑通
-- [ ] Drizzle 完成 schema + migrate + 5 种查询
+- [ ] Drizzle 完成 schema + migrate + 5 种查询（含 update / delete / and 条件）
+- [ ] app.route() 拆出 users/articles 两个模块，类型合并导出
+- [ ] vitest + app.request() 至少 3 个用例全绿
 - [ ] WebSocket / SSE 在 Hono 中各跑过一个
 - [ ] 把 Conduit API 用 Hono 重写完成
 - [ ] 部署一次到 Cloudflare Workers（hello world 也行）

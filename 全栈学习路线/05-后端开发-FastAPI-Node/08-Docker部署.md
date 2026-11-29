@@ -11,7 +11,7 @@ prerequisites:
 goals:
   - 写出生产级 Dockerfile（多阶段 + 缓存友好）
   - docker-compose 一键起整套服务
-  - 把项目部署到 Fly.io，配域名 + HTTPS
+  - 把项目部署到 Fly.io（或 Railway），配域名 + HTTPS
 outputs:
   - 生产部署
 prev: "[[07-测试]]"
@@ -128,7 +128,9 @@ RUN pnpm build
 FROM node:26-alpine AS runtime
 WORKDIR /app
 COPY --from=builder /app/dist ./dist
+# 只拷生产依赖：dev 依赖（vitest/drizzle-kit 等）别带进镜像
 COPY --from=builder /app/node_modules ./node_modules
+RUN corepack enable && pnpm prune --prod
 COPY package.json .
 USER node
 CMD ["node", "dist/index.js"]
@@ -264,7 +266,38 @@ app.example.com {
 
 启动：`docker compose up -d caddy`，DNS A 记录指过来——HTTPS 自动签好。
 
-Nginx 同样能做但要手动管证书（certbot）+ 写更多配置。新项目首选 Caddy。
+Nginx 同样能做，但证书要 certbot 手动管、配置多几倍。新项目首选 Caddy；看懂 Nginx 仍值得——
+线上存量服务一大半是它，面试和接手老项目都躲不开：
+
+```nginx
+# nginx.conf 最小可用版（对照上面 Caddyfile 的 reverse_proxy + HTTPS）
+server {
+    listen 80;
+    server_name api.example.com;
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }  # certbot HTTP-01 验证
+    location / { return 301 https://$host$request_uri; }
+}
+server {
+    listen 443 ssl;
+    server_name api.example.com;
+    ssl_certificate     /etc/letsencrypt/live/api.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # WebSocket 必须加这两行，否则 /ws 直接 400
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 86400;
+    }
+}
+```
+
+签发 + 续期：`certbot certonly --webroot -w /var/www/certbot -d api.example.com`，
+cron 里 `certbot renew`。对比一下就知道 Caddy 那三行香在哪。
 
 ## 9. CI/CD：GitHub Actions
 
@@ -281,24 +314,24 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.13" }
       - run: pip install uv && uv sync
-      - run: uv run pytest --cov=app
+      - run: uv run pytest --cov=app --cov-report=xml
 
   build-and-push:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v7
         with:
           context: ./api
           push: true
@@ -312,12 +345,16 @@ jobs:
     needs: build-and-push
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: superfly/flyctl-actions/setup-flyctl@master
       - run: flyctl deploy --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 ```
+
+> 版本注（2026-11 按各官方 README 核实）：actions 系已全面切到 **node24 运行时**
+> （checkout v4 时代的 node20 已从 runner 移除，旧 tag 会告警甚至失败）——
+> 抄的时候认准各仓库 README 里的最新大版本。
 
 `cache-from/to: gha` 让构建跨 PR 共享缓存，CI 从 5 分钟降到 1 分钟。
 
@@ -339,7 +376,14 @@ jobs:
 ## 11. 部署到 Fly.io（实战）
 
 ```bash
+# macOS
 brew install flyctl
+# Windows（PowerShell）—— 本仓库读者常用
+winget install Fly-io.flyctl
+# 或 PowerShell 官方脚本： iwr https://fly.io/install.ps1 -useb | iex
+# Linux
+curl -L https://fly.io/install.sh | sh
+
 flyctl auth signup
 cd api
 flyctl launch --no-deploy   # 生成 fly.toml
@@ -380,6 +424,52 @@ flyctl certs add api.example.com    # 然后 DNS 加 CNAME
 ```
 
 WebSocket、SSE 在 Fly 都原生支持。`min_machines_running=1` 防止冷启动。
+
+## 11.5 Railway（三分钟版，接 04 章白板的账）
+
+> [[全栈学习路线/04-前端框架-React/00-React总纲|04 章]]白板 Phase 2 写了「部署 Railway/Fly.io」——
+> Fly 上面有了，Railway 这里给最短路径。Railway 比 Fly 更"傻瓜"：推镜像就起，不用写 toml。
+
+```bash
+npm i -g @railway/cli        # 或 scoop install railway
+railway login                # 浏览器授权
+railway init                 # 建项目，生成 railway.json 链接
+railway up                   # 直接部署当前目录（有 Dockerfile 就用它构建）
+```
+
+加 Postgres / Redis：
+
+```bash
+railway add --database postgres
+railway add --database redis
+railway variables --set "JWT_SECRET=xxx" --set "DATABASE_URL=${{Postgres.DATABASE_URL}}"
+```
+
+`railway.json` 关键就两个字段：
+
+```json
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" },
+  "deploy": { "startCommand": "uvicorn app.main:app --host 0.0.0.0 --port $PORT",
+              "healthcheckPath": "/health", "restartPolicyType": "ALWAYS" }
+}
+```
+
+注意：Railway 会把容器端口注入 `$PORT` 环境变量，**启动命令必须监听它**（上面已写）。
+免费额度 2026 年收紧为一次性试用额度，个人长期跑服务还是 Fly 友好；但 MVP / 演示项目
+用 Railway 起效最快——白板 Phase 2 的 y-websocket server 丢上去就能双人协作。
+
+CI 里部署（接 §9 的 workflow，把 deploy job 换一种）：
+
+```yaml
+      - uses: railwayapp/composite-action@v1
+        with:
+          railway-environment: production
+          command: railway up
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+```
 
 ## 12. 蓝绿 / 金丝雀（概念）
 

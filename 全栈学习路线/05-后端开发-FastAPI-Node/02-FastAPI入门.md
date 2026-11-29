@@ -41,8 +41,11 @@ updated: 2026-06-19
 
 ```bash
 uv init blog-api && cd blog-api
-uv add fastapi "uvicorn[standard]" pydantic-settings
+uv add fastapi "uvicorn[standard]" pydantic-settings "pydantic[email]"
 ```
+
+> ⚠️ `pydantic[email]`（等价于装 `email-validator`）不是可选项：下面 §4 一用 `EmailStr`，
+> 没装就直接 `ImportError: email-validator is not installed`。FastAPI 官方教程也踩过这个坑。
 
 `main.py`：
 
@@ -185,14 +188,15 @@ app.include_router(articles_router, prefix="/api")
 from fastapi import Depends, Header, HTTPException
 
 def get_db():
-    db = SessionLocal()
+    db = SessionLocal()          # core/db.py 里的 Session 工厂，实战一节给完整版
     try:
         yield db          # yield 之前是"建立"，之后是"清理"
     finally:
         db.close()
 
 def get_current_user(token: str = Header(alias="Authorization"), db = Depends(get_db)):
-    user = decode_and_lookup(token, db)
+    # decode_and_lookup：剥掉 "Bearer " 前缀 → 验签 → 查用户，第 03 篇实现
+    user = decode_and_lookup(token.removeprefix("Bearer "), db)
     if not user:
         raise HTTPException(401)
     return user
@@ -208,6 +212,9 @@ def delete_article(id: int, _: None = Depends(require_admin)):
 ```
 
 观察：`require_admin` 嵌套依赖了 `get_current_user`，后者又嵌套了 `get_db`。FastAPI 会按拓扑顺序执行，并把同一请求的 `get_db` 共享。
+
+> ⚠️ 用 `Header` 取 token 有个副作用：它不是 security scheme，`/docs` 里**不会出现 Authorize 按钮**。
+> 想让 Swagger UI 能填 token，要用 `OAuth2PasswordBearer`——第 03 篇 §5 的正规写法，别在这里纠结。
 
 ## 7. 中间件
 
@@ -316,16 +323,42 @@ def get_session():
 ```
 
 ```python
+# modules/users/models.py —— Article 外键指向它，必须先定义
+from sqlmodel import SQLModel, Field
+
+class User(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    email: str = Field(index=True, unique=True)
+    hashed_password: str
+    is_admin: bool = False
+```
+
+```python
 # modules/articles/models.py
 from sqlmodel import SQLModel, Field
-from datetime import datetime
+from datetime import datetime, UTC
 
 class Article(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     title: str
     body: str
     author_id: int = Field(foreign_key="user.id")
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # utcnow() 在 Python 3.12+ 已弃用（返回 naive 时间），用 now(UTC)
+```
+
+```python
+# main.py —— init_db 要在启动时真的被调用，否则首启没有表
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+from core.db import init_db
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()          # 建表；生产用 Alembic 迁移（第 06 章）
+    yield
+
+app = FastAPI(lifespan=lifespan)
 ```
 
 ```python
@@ -333,6 +366,7 @@ class Article(SQLModel, table=True):
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 from core.db import get_session
+from modules.users.dependencies import get_current_user   # §6 那个依赖，放进了 users 模块
 from .models import Article
 from .schemas import ArticleIn, ArticleOut
 
@@ -371,9 +405,11 @@ def delete(id: int, db: Session = Depends(get_session), me=Depends(get_current_u
     db.delete(a); db.commit()
 ```
 
-文章 + 评论 + 用户三表自己照着扩。
+文章 + 评论 + 用户三表自己照着扩（这是 T1；用户注册登录接口第 03 篇写）。
 
-打开 /docs，点 Authorize 输入 token，逐个端点点 Try it out 跑通。
+打开 `/docs`，逐个端点点 Try it out 跑通。注意：§6 的 `Header` 写法不会让 Swagger 出现
+Authorize 按钮——先用「先调注册/登录拿 token，再在请求头里手填 Authorization」的方式测，
+或者直接跳到第 03 篇换上 `OAuth2PasswordBearer` 再回来点 Authorize。
 
 ## ✅ 本周 Checklist
 

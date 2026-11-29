@@ -9,7 +9,7 @@ tags: [github, database, postgresql, redis, vector-db, docker, kubernetes, devop
 prev: "[[06-K8s与监控]]"
 next: "[[全栈学习路线/07-AI基础-Prompt与LLM/00-AI基础总纲]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-11-29
 ---
 
 # 06 章配套 · GitHub 项目精选：数据库 & DevOps
@@ -22,12 +22,12 @@ updated: 2026-11-23
 
 ## 🌱 SQL 学习
 
-### gothinkster/realworld 🟢 🌍
-- URL：https://github.com/gothinkster/realworld
-- Star：约 80k
+### realworld-apps/realworld 🟢 🌍
+- URL：https://github.com/realworld-apps/realworld（原 gothinkster/realworld，已迁移组织；API 规范在 `specs/api/`，测试用 Hurl/Bruno）
+- Star：约 84k
 - 难度：🟢 入门 → 🟡 进阶
 - 学习要点：每种语言/框架都有 RealWorld 实现（Medium 克隆），对照看后端 SQL schema、ORM、迁移脚本即可。
-- 推荐理由：把"读教程"变成"对照真实项目"，直接看 `node-express-realworld-example-app` 或 `django-rest-framework-realworld-example-app` 的 SQL 部分。
+- 推荐理由：把"读教程"变成"对照真实项目"，直接看 `gothinkster/node-express-realworld-example-app`（仍在原组织，3.8k⭐）或 django-rest-framework 实现的 SQL 部分。
 - 中文：部分实现含中文 README。
 
 ### lerocha/chinook-database 🟢 🌍

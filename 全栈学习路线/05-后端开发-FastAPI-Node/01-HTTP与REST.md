@@ -12,14 +12,14 @@ prerequisites:
 goals:
   - 彻底理解 HTTP 请求/响应模型
   - 掌握 9 大方法、常见状态码、关键 Headers
-  - 看懂并能写 OpenAPI 3.1 规范
+  - 看懂并能写 OpenAPI 3.1 规范（含错误响应）
   - 用 curl/HTTPie 调试任意 REST API
 outputs:
   - 第一个 API
 prev: '[[00-后端总纲]]'
 next: '[[02-FastAPI入门]]'
 created: 2026-06-19
-updated: 2026-06-19
+updated: 2026-11-29
 ---
 
 # 第 01 篇 · HTTP 与 REST：所有后端的"母语"
@@ -175,6 +175,21 @@ Roy Fielding 2000 年博士论文提出的 6 条架构约束：
 - 过滤排序分页用查询参数：`/articles?tag=python&page=2&size=20&sort=-created_at`
 - 动作型接口（少用）：`/articles/42/publish` 用 POST
 
+### RESTful 常见误区（面试 + code review 高频）
+
+大纲承诺了"误区"，这里给清单——每条都是真实项目里见过的：
+
+1. **动词 URL**：`/getUser`、`/createArticle`、`/deleteUser?id=3`。方法已经表达了动作，URL 只该有名词。RPC 框架（gRPC）才这么写，REST 不
+2. **一切皆 POST**：`POST /api?method=listArticles`——把 HTTP 当隧道用，缓存、日志、监控、权限全部失效（网关看不出你在干嘛）
+3. **层级过深**：`/users/1/followers/2/articles/3/comments/4`。超过两层就该拍平：`/comments?article_id=4`
+4. **状态码乱用**：永远 200 + `{"code": -1}`（把错误塞进 body）。这样 HTTP 层的语义（重试策略、告警规则、浏览器行为）全都废了。该 4xx 就 4xx，该 401 就 401
+5. **GET 有副作用**：`GET /articles/1/delete` 看着方便——但爬虫、预取、缓存会替你"不小心"执行它。安全方法必须无副作用（§2 讲过为什么这关乎重试）
+6. **查询参数表达资源关系**：`/getArticleComment?articleId=1&commentId=2` vs `/articles/1/comments/2`——前者是 RPC 穿了 REST 的马甲
+7. **版本只塞 URL 一处**：`/v1/users` 是主流做法（可接受），但别同时混用 header 版本 + URL 版本 + 参数版本三套——团队会疯
+8. **批量操作硬造**：`DELETE /articles/1,2,3`（把 id 拼进路径）。要么 `POST /articles/batch-delete` + body，要么客户端循环——选一种说清楚
+
+一句话判别式：**把 URL 遮住看方法，把方法遮住看 URL——各自都能表达"对什么资源做什么"才算 RESTful**。
+
 ## 8. OpenAPI 3.1（API 的"图纸"）
 
 OpenAPI 是描述 REST API 的 YAML/JSON 规范，写完可以：
@@ -198,14 +213,24 @@ paths:
         - name: tag
           in: query
           schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Article' }
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Article' }
+                  total: { type: integer }
     post:
       summary: 创建文章
       security: [{ bearerAuth: [] }]
@@ -217,6 +242,19 @@ paths:
       responses:
         '201':
           description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Article' }
+        '401':
+          description: 未登录 / token 无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 校验失败（字段缺失/格式错）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 components:
   schemas:
     Article:
@@ -232,6 +270,12 @@ components:
       properties:
         title: { type: string, minLength: 1 }
         body: { type: string }
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        code: { type: string, description: 机器可读错误码，如 title_required }
   securitySchemes:
     bearerAuth:
       type: http
@@ -239,14 +283,27 @@ components:
       bearerFormat: JWT
 ```
 
+注意错误响应也要**进图纸**：401/403/404/422 各自长什么样、复用哪个 Error schema——
+任务 B 要求你写 4 个错误响应，照这个套路扩展即可。
+
 好消息：第 02 篇起 FastAPI 会**自动**生成这个文档，你只要写 Pydantic 模型即可。
 
 ## 9. 调试工具对比
 
 - **curl**：必学，所有服务器都有
-- **HTTPie**：`http GET api.example.com/users name==alice`，人类友好
+- **HTTPie**：`pipx install httpie`（或 `brew install httpie`），人类友好的 curl 替身：
+
+  ```bash
+  http GET api.github.com/users/torvalds                    # = curl -i ...
+  http GET api.example.com/users name==alice                # name== 是查询参数
+  http POST api.example.com/articles Authorization:"Bearer $TOKEN" title="Hi" body="..."
+  http --auth user:pass GET localhost:8000/users            # Basic 认证一行搞定
+  ```
+
+  语法记三条就够用：`key==val` 查询参数、`key=val` JSON body 字段、`Header:val` 请求头。
+  输出自动高亮 + 格式化，比 curl 少写一半引号（Windows 下引号地狱尤其值）
 - **Postman**：图形化，团队共享集合，有 mock 和测试
-- **Bruno**：开源 + 文件存储 + 走 git，新宠
+- **Bruno**：开源 + 文件存储 + 走 git，新宠——RealWorld 官方测试集就是 Hurl + Bruno
 
 ## 实战练习
 
@@ -273,8 +330,8 @@ curl -I -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/users/octoca
 资源：User / Article / Comment / Tag。要求：
 
 - 用 OpenAPI 3.1 描述至少 8 个端点
-- 包含分页、排序、过滤
-- 给出 4 个错误响应（401/403/404/422）
+- 包含分页、排序、过滤（照 §8 示例里的 page/size 写法）
+- 给出 4 个错误响应（401/403/404/422，复用 §8 的 Error schema）
 - 用 [editor.swagger.io](https://editor.swagger.io) 在线校验通过
 
 提示端点：
@@ -293,6 +350,14 @@ DELETE /comments/{id}
 GET    /tags
 ```
 
+### 任务 C：同一批调用，curl 和 HTTPie 各写一遍
+
+goal 写了"用 curl/HTTPie 调试任意 REST API"，光看语法不算数。要求：
+
+1. 拿任务 A 的三个 curl 命令，逐条翻译成 HTTPie 等价写法（查询参数、header、JSON body 三种语法都用上）
+2. 再挑一个公开 API（推荐 `https://api.github.com/repos/fastapi/fastapi/stargazers` 或 `httpbin.org`）用 HTTPie 调 3 次：一次带分页参数、一次带自定义 header、一次 POST JSON
+3. 笔记里记下两种工具的体感差异（提示：引号转义、输出着色、`--form` / `--multipart` 上传）
+
 ## ✅ 本周 Checklist
 
 - [ ] 能口述 HTTP 请求/响应四部分
@@ -300,8 +365,10 @@ GET    /tags
 - [ ] 16 个状态码闭着眼能用
 - [ ] 区分 401 vs 403、Cookie vs Token
 - [ ] 看懂 TLS 握手大致流程
-- [ ] 能写 OpenAPI 描述 10+ 端点
+- [ ] RESTful 8 大误区能各举一例反例
+- [ ] 能写 OpenAPI 描述 10+ 端点（含错误响应）
 - [ ] curl 三件套（GET/POST/带 header）熟练
+- [ ] HTTPie 同款调用重写一遍（任务 C）
 - [ ] GitHub API 跑通 3 个调用
 
 下一周：用 FastAPI 把这套 OpenAPI"翻译"成可运行的服务。

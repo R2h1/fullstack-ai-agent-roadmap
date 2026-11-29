@@ -17,7 +17,7 @@ outputs:
 prev: "[[07-测试]]"
 next: "[[09-GitHub项目精选-后端实战]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-11-29
 ---
 
 # 第 08 篇 · Docker 与部署：让世界访问到你写的服务
@@ -113,7 +113,7 @@ HEALTHCHECK CMD curl -f http://localhost:8000/health || exit 1
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
-效果：单阶段镜像 ~600MB → 多阶段 ~150MB。
+效果：单阶段镜像 ~600MB → 多阶段 ~150MB（示例量级，实际取决于依赖多少 C 扩展；自己 `docker images` 量一遍才算数）。
 
 Node/Hono 同理：
 
@@ -356,7 +356,7 @@ jobs:
 > （checkout v4 时代的 node20 已从 runner 移除，旧 tag 会告警甚至失败）——
 > 抄的时候认准各仓库 README 里的最新大版本。
 
-`cache-from/to: gha` 让构建跨 PR 共享缓存，CI 从 5 分钟降到 1 分钟。
+`cache-from/to: gha` 让构建跨 PR 共享缓存，常见效果是 CI 时间砍到零头（例：5 分钟 → 1 分钟，以你的 Actions 实测为准）。
 
 ## 10. 部署平台对比
 

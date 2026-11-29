@@ -18,7 +18,7 @@ outputs:
 prev: "[[04-WebSocket与SSE]]"
 next: "[[06-限流缓存日志]]"
 created: 2026-06-19
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 
 # 第 05 篇 · Node 与 Hono：另一种"母语"，同一种工艺
@@ -30,7 +30,7 @@ updated: 2026-11-28
 - V8（Chrome 的 JS 引擎）+ libuv（异步 IO 库）+ 标准库
 - **单线程执行 JS**，但 IO 由 libuv 线程池处理
 - 事件循环六大阶段：timers → pending callbacks → idle/prepare → **poll** → check（setImmediate）→ close callbacks
-- `process.nextTick` / Promise 微任务在每个阶段之间清空
+- 微任务（`process.nextTick` 优先于 Promise）在**每个回调执行完**就清空——不只是"阶段之间"（Node ≥11 的行为；旧文档写"阶段之间"是过时口径）
 
 与浏览器事件循环差异：浏览器只有宏/微任务两层；Node 多了几个内部阶段，所以 `setTimeout(0)` 与 `setImmediate` 顺序在不同阶段会变。
 
@@ -465,7 +465,7 @@ pnpm wrangler deploy        # 入口以 wrangler.toml 的 main 为准
 
 ## 11. Bun runtime（可选）
 
-Bun 是 JS 运行时 + 包管理 + bundler。性能比 Node 快 2-4 倍，原生 TS、原生 fetch、内置 SQLite。但生态成熟度仍落后 Node 一截，2026 更适合工具型脚本与 Edge。
+Bun 是 JS 运行时 + 包管理 + bundler。官方 benchmark 里启动和 HTTP 吞吐显著快于 Node（不同负载下 2 倍到数倍不等，第三方复测差距往往更小——别信单一口径，拿你自己的服务压一遍）。原生 TS、原生 fetch、内置 SQLite。但生态成熟度仍落后 Node 一截，2026 更适合工具型脚本与 Edge。
 
 ```bash
 bun init
@@ -486,7 +486,7 @@ bun --watch src/index.ts
 完成后对比：
 1. 同样的接口，Python vs TS 写起来分别需要哪些样板？
 2. 类型推导在两边的体验差异
-3. 部署体积（FastAPI 镜像 ~150MB；Hono Node 镜像 ~80MB；CF Workers 0）
+3. 部署体积（典型量级：FastAPI slim 镜像 ~150MB；Hono Node 镜像 ~80-150MB 取决于依赖；CF Workers 按 bundle 算几乎为零——自己 build 一遍用 `docker images` 量，别抄数字）
 
 ## ✅ 本周 Checklist
 

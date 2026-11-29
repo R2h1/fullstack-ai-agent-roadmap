@@ -18,7 +18,7 @@ outputs:
 prev: "[[01-HTTP与REST]]"
 next: "[[03-认证授权]]"
 created: 2026-06-19
-updated: 2026-06-19
+updated: 2026-11-29
 ---
 
 # 第 02 篇 · FastAPI 入门：用类型把 API 写"自动"
@@ -27,7 +27,7 @@ updated: 2026-06-19
 
 ## 1. 为什么是 FastAPI
 
-- **异步原生**：基于 ASGI（Starlette），单进程并发上万连接
+- **异步原生**：基于 ASGI（Starlette），单进程可扛上万并发连接（IO 密集场景，上限是内存和事件循环，不是魔法——CPU 密集照样堵死）
 - **类型即合约**：Pydantic 模型一处定义，三处复用（校验 / 文档 / 序列化）
 - **自动 OpenAPI**：访问 `/docs` 直接交互式调试
 - **依赖注入**：清晰的可测试架构
@@ -148,6 +148,11 @@ blog/
 │       └── ...
 └── tests/
 ```
+
+> 📌 这张树是**目标形态**：`config.py`（Settings 类）、`security.py`（哈希+JWT，第 03 篇）、
+> `service.py`（业务层，把 router 里的逻辑挪出去便于测试）、各模块 `schemas.py` 本章只给
+> 文件名不逐个展开——**本周动手任务之一就是把这些空壳填出来**，填不出来说明 §5~§8
+> 没吃透。`db.py` 和 `articles/` 一套实战一节给全了，照搬改模块名即可。
 
 `modules/users/router.py`：
 

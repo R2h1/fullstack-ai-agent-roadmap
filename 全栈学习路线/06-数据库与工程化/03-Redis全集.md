@@ -5,17 +5,24 @@ chapter: "06"
 chapter_title: 数据库与工程化
 order: 4
 week: 3
+duration: 1 周
 estimated_hours: 20
 difficulty: ⭐⭐⭐⭐
 prerequisites:
+  - "[[全栈学习路线/05-后端开发-FastAPI-Node/06-限流缓存日志]]"
   - 第 02 篇
+goals:
+  - 五种基本类型 + Stream 消费组全部实操过
+  - 讲清 RDB/AOF/混合、哨兵 quorum、Cluster hash tag
+  - 时间线读写扩散两种模型能画图对比
+  - 限流/锁/排行榜/延迟队列/时间线 5 个 demo 跑通
 outputs:
   - Redis 实战项目
 tags: [redis, cache, distributed-lock, rate-limit, leaderboard, queue]
 prev: "[[02-索引事务锁]]"
 next: "[[04-ORM与迁移]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-01
 ---
 
 # 第 03 篇 · Redis 全集
@@ -118,21 +125,56 @@ ZRANGEBYSCORE lb 80 100
 
 | 类型 | 命令前缀 | 典型场景 |
 |---|---|---|
-| **Stream** | XADD/XREAD/XGROUP | Kafka 风格消息流，支持消费组 |
-| **HyperLogLog** | PFADD/PFCOUNT | 海量 UV 估算（误差 0.81%，内存 12KB） |
-| **Bitmap** | SETBIT/GETBIT | 签到、活跃用户位图（1 亿用户只 12MB） |
-| **Geo** | GEOADD/GEORADIUS | "附近的人"、外卖派单 |
+| **Stream** | XADD/XGROUP/XACK | Kafka 风格消息流，支持消费组（下面专节实操） |
+| **HyperLogLog** | PFADD/PFCOUNT | 海量 UV 估算（标准误差 0.81%，单 key 固定约 12KB） |
+| **Bitmap** | SETBIT/GETBIT | 签到、活跃标记（1 亿 offset ≈ 12MB，**单 key 单日**一张位图） |
+| **Geo** | GEOADD/GEOSEARCH | "附近的人"、外卖派单 |
 | **Bitfield** | BITFIELD | 多个紧凑整数共用 string |
 
 ```bash
-# 签到 bitmap
-SETBIT signin:202606:alice 18 1     # 6/19 签到
+# 签到 bitmap（offset 从 0 起：19 号是 offset 18）
+SETBIT signin:202606:alice 18 1
 GETBIT signin:202606:alice 18
 BITCOUNT signin:202606:alice         # 当月签到天数
 
-# Geo
+# Geo（GEORADIUS 自 6.2 起废弃，用 GEOSEARCH）
 GEOADD bj 116.4 39.9 "tiananmen"
-GEORADIUS bj 116.4 39.9 5 km WITHCOORD WITHDIST
+GEOSEARCH bj FROMLONLAT 116.4 39.9 BYRADIUS 5 km ASC COUNT 10 WITHCOORD WITHDIST
+```
+
+### Stream：消息队列的正解（T3 考点）
+
+List 当队列只有"单消费者组"；要**多消费者分摊 + ACK + 重投 + 历史回溯**，用 Stream：
+
+```bash
+# 生产：XADD（* 让 Redis 生成 id）
+XADD orders '*' user_id 42 action purchase item_id 7
+
+# 建消费组（MKSTREAM 顺建流；从 0 开始收历史）
+XGROUP CREATE orders grp1 $ MKSTREAM
+
+# 消费：XREADGROUP 按组认领（block 5000ms = 长轮询）
+XREADGROUP GROUP grp1 worker1 COUNT 10 BLOCK 5000 STREAMS orders '>'
+
+# 处理完必须 ACK——不 ACK 的消息会留在 PEL（Pending List）等 XAUTOCLAIM 重投
+XACK orders grp1 1699999999999-0
+
+# 崩掉的 worker 的未 ACK 消息，别的 worker 接管
+XAUTOCLAIM orders grp1 worker2 60000 0
+```
+
+语义 = **至少一次**（at-least-once）：worker 处理完但 ACK 前崩溃 → 重投 → 消费方要幂等
+（用消息 id 去重）。这就是 Kafka 的核心模型，Redis 版够用中小项目。
+
+```python
+# redis-py asyncio 版（xreadgroup 返回 [(stream, [(id, fields), ...]), ...]，无新消息返回空）
+async def consume():
+    while True:
+        resp = await redis.xreadgroup("grp1", "worker1", {"orders": ">"}, count=10, block=5000)
+        for _stream, entries in resp or []:
+            for msg_id, data in entries:
+                await handle(data)
+                await redis.xack("orders", "grp1", msg_id)   # 处理完必须 ACK
 ```
 
 ---
@@ -174,9 +216,16 @@ PERSIST key
 
 ## 七、高可用
 
-- **主从复制**：`REPLICAOF master_ip 6379`，从可读不可写
-- **Sentinel**（哨兵）：监控 + 自动故障切换，3 个哨兵起步
-- **Cluster**：原生分片，16384 个 slot 分到 N 个节点，支持横向扩展
+- **主从复制**：`REPLICAOF master_ip 6379`。副本默认 `replica-read-only yes`（只读；写会报
+  `READONLY You can't write against a read only replica`——可配置放开但没人这么用）
+- **Sentinel**（哨兵）：监控 + 自动故障切换。**3 个哨兵起步**（quorum 过半数才算"多数派
+  同意主挂了"，2 个哨兵各信一边就分裂了）；客户端连哨兵拿当前主地址，不直连
+- **Cluster**：原生分片，16384 个 slot 哈希分配到 N 个节点（每节点再带副本），
+  `CLUSTER MEET` 组网、`redis-cli --cluster create` 一行建群
+
+**Cluster 最大的考点——跨 slot 限制**：多 key 命令（MSET、事务、Lua 多 KEYS）要求所有 key
+落同一个 slot，否则报 `CROSSSLOT`。解法：**hash tag** —— `{user:42}:name` 和 `{user:42}:feed`
+只对花括号部分哈希，强制同槽。设计 key 命名时就该想好这件事。
 
 小项目主从够，中型加哨兵，大型上 Cluster。
 
@@ -227,10 +276,13 @@ redis-cli --eval decr_if_enough.lua balance , 50
 
 ## 九、Pub/Sub vs Stream
 
-- **Pub/Sub**：广播，订阅者掉线消息丢，无持久化
-- **Stream**：消息持久化、消费组、ACK，类似 Kafka 简化版
+| | Pub/Sub | Stream |
+|---|---|---|
+| 离线消息 | ❌ 不在线就丢 | ✅ 存历史，随时消费 |
+| ACK / 重投 | ❌ 无 | ✅ 消费组 + PEL（§四已实操） |
+| 适合 | 在线广播（05 章 04 篇 WS 跨进程分发就是它） | 任务消息、事件流 |
 
-新代码优先用 Stream。
+新代码优先用 Stream；Pub/Sub 只在"丢一条无所谓"的实时广播场景用。
 
 ---
 
@@ -285,7 +337,22 @@ async def release(token):
 
 **为什么 Lua**：避免"我以为还是我的锁，但 GET 后 DEL 之前别人拿了"。
 
-**生产建议**：直接用 **Redlock** 库或 [redis-py-lock]，别从零造。
+**生产建议**：redis-py 自带 `redis.lock.Lock`（`r.lock(name, timeout=10, blocking=True)`，
+就是这套 SET NX + Lua 的封装），直接用即可；跨多 Redis 节点的 Redlock 争议较大，
+先看 05 章 06 篇 §5 的 Kleppmann 批判再决定。
+
+### 1.5 缓存模式（05 章已教，这里只补深度）
+
+cache-aside / 穿透 / 雪崩 / 击穿和 Lua 滑窗限流在
+[[全栈学习路线/05-后端开发-FastAPI-Node/06-限流缓存日志|05 章第 06 篇]]全部讲过——
+本篇不重复，只补三个 05 章没讲的进阶点：
+
+1. **一致性**：先更新 DB 再删缓存（Cache-Aside 的 delete 顺序），极端并发下仍可能脏——
+   加"延迟双删"（更新后 500ms 再删一次）或订阅 binlog 异步失效（canal / PG 逻辑复制）
+2. **热 key**：单个爆款 key 打爆一个分片 → 本地进程内缓存（cache 层前面再垫一层 dict/TTL 3s）
+   或多副本打散（`key#{rand(3)}`）
+3. **命中率测量**：`INFO stats` 的 `keyspace_hits` / `keyspace_misses`——mini-twitter 验收
+   "> 90%"就靠它，见 §十一.6
 
 ### 2. 限流（令牌桶 / 滑动窗口 Lua）
 
@@ -311,8 +378,27 @@ end
 ```python
 await r.zincrby("lb:202606", 1, "alice")     # 加分
 top10 = await r.zrevrange("lb:202606", 0, 9, withscores=True)
-my_rank = await r.zrevrank("lb:202606", "alice")
+my_rank = await r.zrevrank("lb:202606", "alice")   # ⚠️ 返回 0-based，展示给用户要 +1
 ```
+
+**热门榜要"每分钟更新 + 会降温"**，裸计数不够——用**时间衰减打分**：
+
+```python
+import time
+DECAY = 3600   # 热度半衰期尺度（秒），调大变小气
+
+def score(likes, comments, created_ts, now=None):
+    now = now or time.time()
+    age_h = (now - created_ts) / 3600
+    return (likes * 3 + comments * 5) / (age_h + 2) ** 1.5   # 经典 Hacker News 式衰减
+
+# 每次互动都重算这条推的 score
+await r.zadd("hot:timeline", {tweet_id: score(l, c, ts)})
+top = await r.zrevrange("hot:timeline", 0, 49, withscores=True)
+```
+
+配合 05 章 06 篇 §7 的 ARQ cron 每分钟跑一次全量重算（或只对活跃推文增量算），就是
+mini-twitter 的"热门排行榜（每分钟更新）"。
 
 ### 4. 延迟队列
 
@@ -336,35 +422,72 @@ while True:
 ```python
 import hashlib, base64
 
-def shorten(url):
+async def shorten(url):
     h = hashlib.md5(url.encode()).digest()[:6]
     code = base64.urlsafe_b64encode(h).decode().rstrip("=")
     await r.set(f"short:{code}", url)
     return code
 ```
 
+### 6. 时间线：读扩散 vs 写扩散（mini-twitter 的灵魂问题）
+
+"我发一条推，关注我的 10 万粉丝首页都要看到它"——怎么实现？这是社交产品后端的第一架构题：
+
+| | 读扩散（拉模型） | 写扩散（推模型 / fanout-on-write） |
+|---|---|---|
+| 做法 | 时间线只存自己的推；刷首页时现查"我+关注的人"的推合并排序 | 发推时立刻把推文 id 写进**每个粉丝**的收件箱 ZSET |
+| 读成本 | 高（关注 1000 人 = 1000 路查询 + 归并） | **O(1)**（读自己的收件箱一个 ZREVRANGEBYSCORE） |
+| 写成本 | 低（插一条就完） | 高（10 万粉丝 = 10 万次写，大 V 发推卡死） |
+| 适合 | 关注多、发得少 | 发得少、粉丝中等 |
+
+**生产答案是混合（推拉结合）**：
+
+```python
+# 普通用户：写扩散，推给粉丝收件箱
+async def fanout(tweet_id, ts):
+    async for uid in r.sscan_iter(f"followers:{author_id}"):
+        await r.zadd(f"inbox:{uid.decode()}", {str(tweet_id): ts})
+        await r.zremrangebyrank(f"inbox:{uid.decode()}", 0, -1001)  # 收件箱只留最近 1000 条
+
+# 大 V（粉丝 > 10 万）：不推，读时现拉（读扩散兜底）
+async def get_timeline(uid):
+    inbox = await r.zrevrange(f"inbox:{uid}", 0, 20)          # 推的部分
+    bigv  = await r.smembers(f"following_bigv:{uid}")         # 拉的部分
+    live  = await merge_and_sort(inbox, fetch_posts(bigv))    # 合并按时间倒序
+    return live
+```
+
+**命中率 > 90% 怎么量**：`INFO stats` 里 `keyspace_hits / (keyspace_hits + keyspaces_misses)`
+——验收时把这条算进 README。冷粉丝（三天没来）的收件箱过期后走读扩散重建，是常见的第三层优化。
+
+> 这道题没有标准答案，只有权衡——面试问"设计 Twitter 时间线"，能讲清这张表 + 混合方案就赢了 90% 的候选人。
+
 ---
 
 ## 十二、本周实战
 
-写一个 `redis-toolbox` 项目，包含 4 个子模块：
+写一个 `redis-toolbox` 项目，包含 5 个子模块：
 
 1. **限流器**：FastAPI 中间件，令牌桶 Lua，QPS 限 10
 2. **分布式锁**：上面那段，写单测验证 100 并发只有 1 个拿到
-3. **排行榜**：CLI 程序，加分 + 查询 Top10 + 查我名次
+3. **排行榜**：CLI 程序，加分 + 查询 Top10 + 查我名次（记得 +1）
 4. **延迟队列**：`enqueue(payload, delay_sec)` + worker，验证 60 秒后消费到
+5. **时间线**：§十一.6 的混合推拉——100 个假用户造收件箱，验证大 V 发推不卡、普通关注读 O(1)
 
-加 README，附性能测试结果（locust 跑限流接口）。
+加 README，附性能测试结果（locust 跑限流接口，脚本见 05 章第 06 篇实战）。
 
 ---
 
 ## 十三、Checklist
 
 - [ ] 5 种基本类型每种说出 2 个真实业务用法
+- [ ] Stream 消费组跑通：XADD → XREADGROUP → XACK，杀掉 worker 验证 XAUTOCLAIM 接管
 - [ ] 写得出"加锁、释放锁"完整 Lua
 - [ ] 知道 Pub/Sub 和 Stream 何时选哪个
+- [ ] 说清 Cluster 的 CROSSSLOT 限制和 hash tag 解法
 - [ ] RDB / AOF / 混合 区别清晰
 - [ ] 哨兵和 Cluster 区别讲得清
-- [ ] 限流、排行榜、延迟队列三个 demo 跑通
+- [ ] 限流、锁、排行榜、延迟队列、时间线 5 个 demo 跑通
+- [ ] 读扩散 vs 写扩散能画两张图讲给同事听
 
 下一周回到关系型数据库，但用 **ORM** 让代码层不再写裸 SQL。

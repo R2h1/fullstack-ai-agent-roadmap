@@ -5,17 +5,23 @@ chapter: "06"
 chapter_title: 数据库与工程化
 order: 2
 week: 1
+duration: 1 周
 estimated_hours: 22
 difficulty: ⭐⭐⭐⭐
 prerequisites:
   - "[[全栈学习路线/05-后端开发-FastAPI-Node/06-限流缓存日志]]"
+goals:
+  - 独立写出 JOIN / CTE / 窗口函数的复杂查询
+  - 会用 jsonb / 数组 / 物化视图这些 PG 特色
+  - 用 generate_series 造百万级测试数据
+  - 会 OFFSET 深翻的替代方案（keyset 分页）
 outputs:
   - 50 道 SQL 题
 tags: [database, sql, postgresql, psql, joins, jsonb, window-function]
 prev: "[[00-数据库工程化总纲]]"
 next: "[[02-索引事务锁]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-01
 ---
 
 # 第 01 篇 · SQL 与 PostgreSQL
@@ -34,7 +40,7 @@ updated: 2026-11-23
 |---|---|
 | 双击打开，谁都能改 | 必须用账号密码连 |
 | 改坏了 Ctrl+Z | 事务 + 备份 + 日志 |
-| 几万行就卡 | 几亿行还能毫秒查 |
+| 几万行就卡 | 几亿行还能毫秒查（有索引 + 缓存的前提下） |
 | 不能多人同时改 | 锁机制保证并发安全 |
 | 没有"关系" | 表与表之间用外键关联 |
 
@@ -105,6 +111,9 @@ docker exec -it pg psql -U dev -d playground
 | `jsonb` | 二进制 JSON，可索引 | `{"a":1}` |
 | `text[]` | 数组 | `ARRAY['a','b']` |
 
+**json vs jsonb**：一律优先 `jsonb`——解析后二进制存储，支持索引（GIN）、运算符丰富；
+`json` 只存原文文本，保键序、写入略快，唯一场景是"审计式原样保留"。默认选 jsonb 不会错。
+
 **踩坑**：
 - 钱**永远不用 float**，用 `numeric`
 - 时间统一存 `timestamptz`，应用层显示再转时区
@@ -131,8 +140,9 @@ CREATE TABLE users (
 -- 加列
 ALTER TABLE users ADD COLUMN bio text;
 
--- 改列类型
-ALTER TABLE users ALTER COLUMN bio TYPE varchar(500);
+-- 改列类型（注意：§四刚说"别写死 varchar"，这里演示语法用 varchar，实际列建议 text + CHECK）
+ALTER TABLE users ALTER COLUMN bio TYPE text;
+ALTER TABLE users ADD CONSTRAINT bio_len CHECK (length(bio) <= 500);
 
 -- 加约束
 ALTER TABLE users ADD CONSTRAINT email_lower CHECK (email = lower(email));
@@ -186,6 +196,47 @@ ON CONFLICT (email) DO UPDATE
 
 `ON CONFLICT DO NOTHING` 是另一个常用变体，适合"有就跳过"。
 
+### 批量造数：generate_series（后面所有性能实验的前提）
+
+一行行 INSERT 造不出测试数据。PG 内置集合生成函数，秒级灌百万行：
+
+```sql
+-- 评论表（第 02 篇调优案例要用，先建好）
+CREATE TABLE comments (
+  id         bigserial PRIMARY KEY,
+  post_id    bigint NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  author_id  uuid   NOT NULL REFERENCES users(id),
+  body       text   NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 500 个用户（uuid 直接生成，密码是假哈希）
+INSERT INTO users (email, username, password)
+SELECT 'u' || i || '@x.com', 'user' || i, 'fakehash'
+FROM generate_series(1, 500) i;
+
+-- 5 万篇推文：作者随机、时间随机散布在最近一年
+INSERT INTO posts (author_id, title, body, created_at)
+SELECT (SELECT id FROM users ORDER BY random() LIMIT 1),
+       'post ' || g.g, md5(g.g::text),
+       now() - make_interval(days => (random() * 365)::int)
+FROM generate_series(1, 50000) AS g(g);
+
+-- 500 万评论：post_id 故意让分布不均（模拟热点文章）
+INSERT INTO comments (post_id, author_id, body, created_at)
+SELECT (SELECT id FROM posts ORDER BY random() LIMIT 1),
+       (SELECT id FROM users ORDER BY random() LIMIT 1),
+       'nice ' || g.g,
+       now() - make_interval(hours => (random() * 8760)::int)
+FROM generate_series(1, 5000000) AS g(g);
+
+-- 造完必做：更新统计信息，否则优化器拿旧行数选错计划
+ANALYZE;
+```
+
+> 💡 `ORDER BY random() LIMIT 1` 子查询在大表上很慢，造 500 万行前把 posts 换成
+> `1 + (random() * 49999)::bigint` 直接取 id 更快——先跑通再优化，这也是本章的循环。
+
 ---
 
 ## 七、DQL：查询
@@ -209,6 +260,28 @@ LIMIT 20 OFFSET 40;
 | `IS NULL` | 空判断（`= NULL` 是错的） |
 | `ORDER BY x DESC NULLS LAST` | 排序 |
 | `LIMIT / OFFSET` | 分页 |
+
+### OFFSET 的坑与 keyset 分页（时间线翻页必学）
+
+`OFFSET 100000` 的代价：数据库必须**先数过**前 10 万行再扔掉——翻得越深越慢，100 万推文的
+时间线用 OFFSET 翻到 500 页就是灾难。社交产品全部用 **keyset（游标）分页**：记住上一页
+最后一行的排序键，下一页从它继续：
+
+```sql
+-- 第一页
+SELECT id, title, created_at FROM posts
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+
+-- 下一页：把上一页最后一行的 (created_at, id) 传回来
+SELECT id, title, created_at FROM posts
+WHERE (created_at, id) < ($1, $2)      -- 行比较，PG 支持元组 <
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+```
+
+配合 `INDEX (created_at DESC, id DESC)`，每页都是索引定位，翻多深都是毫秒级。
+API 上把 `$1,$2` 编码成不透明 `cursor` 返回给前端——04 篇 ORM 重写 Conduit 时列表接口就改成这个。
 
 ---
 
@@ -242,6 +315,19 @@ RIGHT JOIN  ：B 全留 → {2,3,4} + A 填空
 FULL  JOIN  ：并集 → {1,2,3,4}
 CROSS JOIN  ：笛卡儿积 → 9 行
 SELF  JOIN  ：自己 join 自己（树形结构、上下级）
+```
+
+```sql
+-- 下面三段示例用的辅助表，先建好造点数据
+CREATE TABLE employees (id int PRIMARY KEY, name text, manager_id int REFERENCES employees(id));
+INSERT INTO employees VALUES (1,'ceo',NULL),(2,'cto',1),(3,'dev',2),(4,'dev',2);
+
+CREATE TABLE categories (id int PRIMARY KEY, parent_id int REFERENCES categories(id), name text);
+INSERT INTO categories VALUES (1,NULL,'前端'),(2,1,'React'),(3,2,'Hooks'),(4,NULL,'后端');
+
+CREATE TABLE exam (username text, class int, score int, date date);
+INSERT INTO exam VALUES ('a',1,90,'2026-01-01'),('b',1,90,'2026-01-02'),
+                        ('c',1,80,'2026-01-03'),('d',2,70,'2026-01-01');
 ```
 
 ```sql
@@ -345,6 +431,24 @@ SELECT * FROM users WHERE 'admin' = ANY(tags);
 SELECT * FROM users WHERE tags && ARRAY['admin','vip'];   -- 交集非空
 ```
 
+**unnest：把数组炸成行**——话题热榜、标签统计全靠它：
+
+```sql
+-- posts 加个标签数组列
+ALTER TABLE posts ADD COLUMN tags text[] DEFAULT '{}';
+UPDATE posts SET tags = ARRAY['python','ai'] WHERE id % 7 = 0;
+UPDATE posts SET tags = ARRAY['js','react']  WHERE id % 5 = 0;
+
+-- 话题排行：一行多标签 → 炸开成多行再 GROUP BY
+SELECT t.tag, count(*) AS cnt
+FROM posts p, unnest(p.tags) AS t(tag)
+GROUP BY t.tag
+ORDER BY cnt DESC
+LIMIT 10;
+```
+
+mini-twitter 的 #话题榜 就是这个查询加时间窗（`WHERE created_at > now() - interval '1 hour'`）。
+
 ---
 
 ## 十二、视图与物化视图
@@ -360,6 +464,9 @@ WHERE u.is_active GROUP BY u.id;
 CREATE MATERIALIZED VIEW mv_daily_stats AS
 SELECT date_trunc('day', created_at) AS d, count(*) FROM posts GROUP BY 1;
 
+-- CONCURRENTLY 允许刷新时继续查询，但官方要求 MV 上必须有"无 WHERE 的 UNIQUE 索引"，先建：
+CREATE UNIQUE INDEX ON mv_daily_stats (d);
+
 REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_stats;
 ```
 
@@ -367,9 +474,12 @@ REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_stats;
 
 ## 十三、本周练习
 
-1. **LeetCode SQL 50 题**全做（Easy → Medium）
-2. **SQLZoo** 全部 9 关
-3. 设计博客系统 schema：`users / posts / comments / tags / post_tags`，写出建表 SQL，造 100 条假数据，写 10 条业务 SQL（最热文章、近 7 天活跃作者…）
+1. **LeetCode SQL 50 题**（题单：官方「Top Interview 150」的 SQL 段 + 「76 道精选」里
+   Easy/Medium 各挑一半，凑 50 道，从 175 组合两种表 / 176 第二高工资 开始按编号刷）
+2. **SQLZoo** 主教程全过（SELECT basics → JOIN → More JOIN operations 等 12 个 track，
+   重点把 JOIN 系列的 9 步做完）
+3. 设计博客系统 schema：`users / posts / comments / tags / post_tags`，写出建表 SQL，
+   用 §六 的 generate_series 造 100 条假数据，写 10 条业务 SQL（最热文章、近 7 天活跃作者…）
 4. 用 jsonb 设计一个"动态表单提交"表，写 5 条查询
 
 ## 十四、Checklist
@@ -380,6 +490,6 @@ REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_stats;
 - [ ] CTE 替换嵌套子查询无压力
 - [ ] 窗口函数能解决"组内 Top N"
 - [ ] jsonb 至少会 3 种查询写法
-- [ ] LeetCode SQL 通过 ≥ 30 道
+- [ ] LeetCode SQL 通过 ≥ 50 道（与 outputs / T1 同口径）
 
 下一周进入索引、事务、锁——把"会写 SQL"升级成"会写**快**的 SQL"。

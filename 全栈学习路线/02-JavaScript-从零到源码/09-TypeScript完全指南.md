@@ -40,6 +40,7 @@ getName(null);  // 💥 TypeError
 ```
 
 ```typescript
+// 下面这段：TS 的静态检查——参数类型直接写在函数签名里，null 这种非法输入在编译期就被拦住，不用等运行
 function getName(user: { name: string } | null) {
   return user?.name.toUpperCase();  // 强制处理 null
 }
@@ -52,6 +53,7 @@ function getName(user: { name: string } | null) {
 ## ⚙️ 二、安装 + tsconfig.json
 
 ```bash
+# add -D 装成开发依赖；--init 生成一份默认 tsconfig.json 再按需改
 pnpm add -D typescript tsx
 pnpm tsc --init   # 生成 tsconfig.json
 ```
@@ -85,6 +87,7 @@ pnpm tsc --init   # 生成 tsconfig.json
 ## 🧱 三、基础类型
 
 ```typescript
+// 下面这段：TS 基础类型全景——原始类型、数组、定长元组、带可选属性的对象，逐类过一遍
 let s: string = '小明';
 let n: number = 18;
 let b: boolean = true;
@@ -109,6 +112,7 @@ let obj: { name: string; age?: number } = { name: '小明' };
 ### any vs unknown
 
 ```typescript
+// 下面这段：any 与 unknown 的差别——any 随便用不出错，unknown 必须先收窄（typeof 判断）才能操作
 let a: any = 1;
 a.foo.bar();      // ✅ 能编译，运行可能炸
 
@@ -124,6 +128,7 @@ if (typeof u === 'string') u.toUpperCase();  // ✅ 收窄后可用
 ## 🏷️ 四、枚举 enum
 
 ```typescript
+// 下面这段：枚举的三种写法——数字枚举自带反向映射，字符串枚举更稳，const enum 编译期直接替换成字面量
 enum Role { Admin, User, Guest }   // 0, 1, 2
 Role.Admin;     // 0
 Role[0];        // 'Admin'（反向映射）
@@ -143,6 +148,7 @@ const c = Color.Red;   // 编译为 const c = 0;
 ## ➕ 五、联合 | 与交叉 &
 
 ```typescript
+// 下面这段：联合类型与交叉类型的区别——联合是「二选一」，交叉是「两者都要满足」
 type ID = string | number;        // 联合：是其中之一
 type Admin = User & { role: 'admin' };  // 交叉：两个都满足
 
@@ -157,6 +163,7 @@ function format(id: ID) {
 ## 🔍 六、类型守卫（缩窄）
 
 ```typescript
+// 下面这段：四种类型守卫——typeof / instanceof / in 都能自动缩窄，自定义守卫用 `a is Cat` 声明最强大
 // 1. typeof
 if (typeof x === 'string') { /* x: string */ }
 
@@ -185,6 +192,7 @@ function isCat(a: Cat | Dog): a is Cat {
 | 性能（编译） | 略快 | 略慢 |
 
 ```typescript
+// 下面这段：interface 的声明合并——同名 interface 会自动合并属性，type 做不到这点
 interface User { name: string }
 interface User { age: number }   // 自动合并
 // 等价于 { name: string; age: number }
@@ -202,6 +210,7 @@ type Status = 'a' | 'b';         // type 才能写联合
 ## 🧬 八、泛型 Generics（核心！）
 
 ```typescript
+// 下面这段：泛型的几种用法——恒等函数、多参数、键约束（K extends keyof T）、泛型默认参数
 function identity<T>(x: T): T { return x; }
 identity<string>('hi');
 identity(42);   // T 自动推导为 number
@@ -210,6 +219,7 @@ identity(42);   // T 自动推导为 number
 function pair<A, B>(a: A, b: B): [A, B] { return [a, b]; }
 
 // 约束
+// K extends keyof T 表示 K 必须是 T 的键之一；T[K] 是"索引访问类型"：用键的类型 K 去取 T 里对应属性的类型
 function getKey<T, K extends keyof T>(obj: T, key: K): T[K] {
   return obj[key];
 }
@@ -221,6 +231,7 @@ type ApiResp<T = unknown> = { code: number; data: T };
 ### 实战：类型安全 EventEmitter
 
 ```typescript
+// 下面这段：泛型实战——把"事件名"和"事件参数"绑在一起：on/emit 的事件名必须真实存在于 Events，参数类型按事件名自动匹配
 type Events = {
   login: { user: string };
   logout: void;
@@ -249,6 +260,7 @@ e.emit('xxx', null);                       // ❌ 不存在的事件
 ## 📞 九、函数重载
 
 ```typescript
+// 下面这段：函数重载——先写多条"签名声明"告诉编译器按参数类型分发，最后写一个兼容所有签名的实现
 function fn(x: string): string;
 function fn(x: number): number;
 function fn(x: any): any { return x; }
@@ -262,6 +274,7 @@ fn(42);     // number
 ## 🤯 十、条件类型 + infer
 
 ```typescript
+// 下面这段：条件类型 + infer——条件类型按"是否匹配"二选一，infer 则在匹配时从结构里"抓"出一个类型占位符
 type IsString<T> = T extends string ? true : false;
 type A = IsString<'hi'>;   // true
 type B = IsString<42>;     // false
@@ -281,6 +294,7 @@ type Awaited<T> = T extends Promise<infer V> ? Awaited<V> : T;
 ### 分布式条件类型
 
 ```typescript
+// 下面这段：分布式条件类型——联合类型会被逐个分发到 T 上，所以结果也是联合
 type ToArray<T> = T extends any ? T[] : never;
 type R = ToArray<string | number>;
 // = string[] | number[]（联合类型逐个分发）
@@ -291,6 +305,7 @@ type R = ToArray<string | number>;
 ## 📝 十一、模板字面量类型
 
 ```typescript
+// 下面这段：模板字面量类型的实战——用 infer 按 '/' 把路由字符串拆成段，再逐段筛出 ':xxx' 形式的参数名
 type Greet = `Hello, ${string}!`;
 const g: Greet = 'Hello, World!';
 
@@ -321,6 +336,7 @@ type Params = ExtractParam<'/:userId/post/:postId'>;
 ## 🔧 十二、Mapped Types + 内置工具类型
 
 ```typescript
+// 下面这段：手写两个内置工具类型——MyPartial 用 ? 把每个键变可选，MyReadonly 用 readonly 锁住每个键
 // 自己写一个 Partial
 type MyPartial<T> = { [K in keyof T]?: T[K] };
 
@@ -346,6 +362,7 @@ type MyReadonly<T> = { readonly [K in keyof T]: T[K] };
 | `Awaited<T>` | Promise 解包 |
 
 ```typescript
+// 下面这段：内置工具类型的用法——从对象类型里挑属性、排除属性、构造字典类型
 type User = { id: number; name: string; pwd: string };
 type PublicUser = Omit<User, 'pwd'>;
 type UserMap = Record<string, User>;
@@ -356,6 +373,7 @@ type UserMap = Record<string, User>;
 ## 🎀 十三、装饰器（实验性 → Stage 3）
 
 ```typescript
+// 下面这段：旧版方法装饰器的写法——三个参数分别是"类原型、方法名、方法描述符"，改的是描述符里的 value 来包装原方法
 function log(target: any, key: string, desc: PropertyDescriptor) {
   const orig = desc.value;
   desc.value = function (...args: any[]) {
@@ -377,6 +395,7 @@ class Api {
 NestJS / TypeORM 的依赖注入全靠"装饰器 + 元数据"：装饰器负责标记，元数据负责把标记**存起来供运行时查询**：
 
 ```typescript
+// 下面这段：装饰器写元数据、运行时读元数据——@Injectable 往类上打标记，启动时用 Reflect.getMetadata 查标记，这就是框架 DI 的原理
 import 'reflect-metadata';
 
 function Injectable(): ClassDecorator {
@@ -401,6 +420,7 @@ console.log(Reflect.getMetadata('injectable', UserService));  // true
 3. 写一个类型安全的 `pick(obj, ['a','b'])` —— 只能传 obj 里存在的 key
 
 ```typescript
+// 下面这段：类型安全的 pick——K 被约束为 T 的键，传入不存在的 key 会直接编译报错
 function pick<T, K extends keyof T>(obj: T, keys: K[]): Pick<T, K> {
   const out = {} as Pick<T, K>;
   keys.forEach(k => out[k] = obj[k]);
@@ -423,6 +443,7 @@ pick(u, ['xxx']);          // ❌
 ### 参考：DeepReadonly
 
 ```typescript
+// 下面这段：DeepReadonly 的递归写法——属性值若是对象就继续递归 readonly，否则原样保留
 type DeepReadonly<T> = {
   readonly [K in keyof T]: T[K] extends object ? DeepReadonly<T[K]> : T[K];
 };

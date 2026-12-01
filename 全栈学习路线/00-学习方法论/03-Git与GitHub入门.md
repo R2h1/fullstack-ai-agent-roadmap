@@ -53,6 +53,7 @@ Git 解决的就是这三件事：**存档、回滚、合并多人改动**。
 ### 安装
 
 ```bash
+# 下面这段：装 Git——macOS 用 brew，WSL/Ubuntu 用 apt，两边二选一
 # macOS（如果上一节装了 Xcode 工具就已经有）
 brew install git
 
@@ -63,10 +64,13 @@ sudo apt install git
 ### 初始配置（只需做一次）
 
 ```bash
+# 下面这段：Git 的四项一次性全局配置——写进 ~/.gitconfig，所有仓库都生效
 git config --global user.name "你的名字"
 git config --global user.email "你的邮箱@example.com"
+# 让新仓库默认分支叫 main，跟 GitHub 默认一致，省得每次改
 git config --global init.defaultBranch main
 git config --global core.editor "code --wait"   # 装了 VSCode 后再设
+# --wait 是关键：不加它，git commit 会开一个不会阻塞的编辑器窗口，你根本写不完就关了
 ```
 
 > 这个邮箱要和后面 GitHub 注册邮箱一致，否则贡献统计不显示头像。
@@ -74,6 +78,7 @@ git config --global core.editor "code --wait"   # 装了 VSCode 后再设
 ### 验证
 
 ```bash
+# 下面这段：列出所有生效的配置，确认刚才那几条都写进去了
 git config --list
 ```
 
@@ -105,6 +110,7 @@ git config --list
 > 场景：你写了一个新项目，想用 Git 管理。
 
 ```bash
+# 下面这段：新建目录并初始化仓库——git init 会在当前目录生成 .git
 mkdir my-project && cd my-project
 git init
 ```
@@ -116,6 +122,7 @@ git init
 > 场景：你想要别人在 GitHub 上的项目代码。
 
 ```bash
+# 下面这段：克隆远程仓库到本地同名目录
 git clone https://github.com/torvalds/linux.git
 ```
 
@@ -124,8 +131,10 @@ git clone https://github.com/torvalds/linux.git
 > 场景：改完文件，告诉 Git "这次提交要带上它们"。
 
 ```bash
+# 下面这段：把改动放进暂存区——add 只是"标记"，真正存档还得 commit
 git add README.md           # 加单个文件
 git add .                   # 加全部改动
+# 别对 node_modules、.env 用 git add .，先把它们写进 .gitignore
 ```
 
 ### 4. `git commit` —— 存档
@@ -133,6 +142,7 @@ git add .                   # 加全部改动
 > 场景：到了一个里程碑，存一下。
 
 ```bash
+# 下面这段：把暂存区的内容存成一个提交——-m 后面是提交说明
 git commit -m "feat: 添加登录页面"
 ```
 
@@ -141,6 +151,7 @@ git commit -m "feat: 添加登录页面"
 > 场景：把本地存档传到 GitHub。
 
 ```bash
+# 下面这段：把本地 main 推到远程 origin——origin 是默认的远程仓库别名
 git push origin main
 ```
 
@@ -149,6 +160,7 @@ git push origin main
 > 场景：同事更新了代码，你要同步下来。
 
 ```bash
+# 下面这段：拉取并合并远程改动——等价于 fetch + merge，两步合成一步
 git pull origin main
 ```
 
@@ -157,6 +169,7 @@ git pull origin main
 > 场景：你想在不影响主线的情况下试个新功能。
 
 ```bash
+# 下面这段：分支的三种操作——列、新建、删（-d 要求分支已合并才让你删）
 git branch                  # 列出所有分支
 git branch feature/login    # 新建分支
 git branch -d old-branch    # 删除分支
@@ -165,6 +178,7 @@ git branch -d old-branch    # 删除分支
 ### 8. `git checkout` / `git switch` —— 切换分支
 
 ```bash
+# 下面这段：切分支和"边建边切"——switch 比 checkout 语义清楚，Git 2.23 以后都推荐它
 git switch feature/login        # 切到分支
 git switch -c feature/signup    # 新建并切换
 ```
@@ -174,6 +188,7 @@ git switch -c feature/signup    # 新建并切换
 > 场景：feature 分支测好了，合到 main。
 
 ```bash
+# 下面这段：把 feature 分支合进 main——一定先切到接收方，再 merge 另一个分支
 git switch main
 git merge feature/login
 ```
@@ -181,12 +196,14 @@ git merge feature/login
 ### 10. `git log` —— 看历史
 
 ```bash
+# 下面这段：图形化看提交历史——--graph 画分支线，--all 把所有分支都显示出来
 git log --oneline --graph --all    # 漂亮的图形化历史
 ```
 
 ### 自我检查 ✅
 
 ```bash
+# 下面这段：从零走一遍完整流程——建仓、造文件、暂存、提交、看历史
 mkdir git-test && cd git-test
 git init
 echo "hello" > a.txt
@@ -210,6 +227,7 @@ Git 一半的价值在"后悔药"。新手的真正痛点不是不会提交，�
 > 场景：改着改着发现方向错了，想丢掉未提交的修改。
 
 ```bash
+# 下面这段：丢弃工作区改动——只影响还没提交的内容
 git restore 文件名              # 丢弃某个文件的改动
 git restore .                  # 丢弃所有文件的改动（不可恢复，慎用！）
 ```
@@ -221,6 +239,7 @@ git restore .                  # 丢弃所有文件的改动（不可恢复，�
 > 场景：`git add .` 一把梭，把 node_modules、.env 也塞进暂存区了。
 
 ```bash
+# 下面这段：从暂存区撤回改动——内容还在工作区，只是不会被这次提交带上
 git restore --staged 文件名      # 撤回暂存，文件内容还留在工作区
 git restore --staged .          # 清空整个暂存区
 ```
@@ -230,9 +249,11 @@ git restore --staged .          # 清空整个暂存区
 > 场景：commit message 写错了，或者想把一个大提交拆成几个小提交。
 
 ```bash
+# 下面这段：reset 的三个挡位——区别只在"撤销后改动留在哪一层"
 git reset --soft HEAD~1     # 撤销提交，改动回到【暂存区】
 git reset HEAD~1           # （等于 --mixed）撤销提交，改动回到【工作区】
 git reset --hard HEAD~1     # 撤销提交，改动直接消失 ⚠️ 最危险
+# HEAD~1 = 上一个提交，HEAD~3 = 往前数三个；--hard 会连未提交的改动一起删
 ```
 
 三个挡位的区别就一句话：**`--soft` 留在暂存区，`--mixed` 留在工作区，`--hard` 什么都不留。** `HEAD~1` 表示"上一个提交"，`HEAD~3` 就是往前数三个。
@@ -242,6 +263,7 @@ git reset --hard HEAD~1     # 撤销提交，改动直接消失 ⚠️ 最危险
 > 场景：已经 push 到 GitHub 的提交发现有 bug，但历史不能改。
 
 ```bash
+# 下面这段：用新提交抵消旧提交——历史不动，别人 pull 不会冲突
 git revert <commit-hash>       # 生成一个"反向提交"抵消掉它
 git revert --no-edit <hash>    # 不弹编辑器，用默认说明
 ```
@@ -255,6 +277,7 @@ git revert --no-edit <hash>    # 不弹编辑器，用默认说明
 前面所有命令都是"撤销"，`reflog` 是"**找回**"。它记录了 HEAD 每一次移动的位置，哪怕你 `reset --hard` 之后也能回到那个点。
 
 ```bash
+# 下面这段：用 reflog 找回"不小心 reset --hard 掉"的状态
 git reflog                  # 看 HEAD 的移动历史
 git reset --hard HEAD@{3}   # 回到 3 步之前的状态
 ```
@@ -264,6 +287,7 @@ git reset --hard HEAD@{3}   # 回到 3 步之前的状态
 ### 自我检查 ✅
 
 ```bash
+# 下面这段：把四个后悔药命令串起来练一遍——提交、改坏、撤销、看历史
 mkdir git-undo && cd git-undo
 git init
 echo "hello" > a.txt
@@ -290,6 +314,7 @@ git reflog                    # 看看 HEAD 走过哪些地方
 **什么是 SSH key？** 一对密钥（公钥 + 私钥）。把公钥告诉 GitHub，以后传代码就不用每次输密码了。
 
 ```bash
+# 下面这段：生成一对 SSH 密钥——-t ed25519 是现在推荐的算法，-C 只是加个邮箱备注
 ssh-keygen -t ed25519 -C "你的邮箱@example.com"
 ```
 
@@ -298,6 +323,7 @@ ssh-keygen -t ed25519 -C "你的邮箱@example.com"
 ### 3. 上传公钥到 GitHub
 
 ```bash
+# 下面这段：打印公钥内容，准备粘到 GitHub 上——私钥 id_ed25519 千万别给人
 cat ~/.ssh/id_ed25519.pub
 ```
 
@@ -308,6 +334,7 @@ cat ~/.ssh/id_ed25519.pub
 ### 4. 测试
 
 ```bash
+# 下面这段：测试 SSH 能不能连上 GitHub——只是握手，不会真的推送任何东西
 ssh -T git@github.com
 ```
 
@@ -316,6 +343,7 @@ ssh -T git@github.com
 ### 5. 装 gh CLI（GitHub 官方命令行）
 
 ```bash
+# 下面这段：装 gh CLI 并登录——登录后 gh 才能替你开 PR、建仓库
 # macOS
 brew install gh
 
@@ -332,8 +360,10 @@ gh auth login
 > 1. **升级系统**（推荐）：`sudo do-release-upgrade` 升到 24.04 LTS（noble），那里的包是 2.45.0+。
 > 2. **用官方源装新版**：
 >    ```bash
+>    # 加官方源装新版 gh：先把签名公钥放进 keyrings，再写一条 sources.list，最后刷新并安装
 >    sudo mkdir -p /etc/apt/keyrings
 >    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+>    # signed-by 指向刚才那个公钥，apt 才会信任这个源
 >    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list
 >    sudo apt update && sudo apt install gh
 >    ```
@@ -357,22 +387,26 @@ PR = Pull Request = "请把我的改动合并到你的项目里"。开源协作�
 1. 在 GitHub 找一个项目，点右上角 **Fork**（复制一份到你账号下）
 2. clone 你 fork 后的仓库：
    ```bash
+   # 用 SSH 地址克隆你自己的 fork——git@ 开头就是走 SSH，不输密码
    git clone git@github.com:你的用户名/项目名.git
    cd 项目名
    ```
 3. 新建分支：
    ```bash
+   # 为这次改动单独开一个分支，别直接在 main 上改
    git switch -c fix/typo
    ```
 4. 改文件，比如修一个错别字
 5. 提交：
    ```bash
+   # 提交并推到你的 fork——推送目标要带上分支名，别只写 origin
    git add .
    git commit -m "docs: 修正 README 错别字"
    git push origin fix/typo
    ```
 6. 用 gh 一键开 PR：
    ```bash
+   # --fill 让 gh 自动用提交信息填 PR 标题和正文
    gh pr create --fill
    ```
 
@@ -444,6 +478,7 @@ CONFLICT (content): Merge conflict in xxx.txt
 手动选择保留哪部分，删掉 `<<<<<<<` `=======` `>>>>>>>` 这些标记，然后：
 
 ```bash
+# 下面这段：手动解完冲突后的收尾动作——add 标记为已解决，commit 才算真正收尾
 git add xxx.txt
 git commit
 ```
@@ -455,6 +490,7 @@ git commit
 **解决：**
 
 ```bash
+# 下面这段：游离状态下先建分支把改动"接住"，否则一旦 checkout 就可能丢
 git switch -c temp-branch    # 创建分支保住改动
 ```
 
@@ -465,6 +501,7 @@ git switch -c temp-branch    # 创建分支保住改动
 **解决：**
 
 ```bash
+# 下面这段：解决 "fetch first" 拒绝推送——--rebase 把你的提交"接到"远程最新提交后面，历史是一条直线而不是分叉
 git pull --rebase origin main
 git push origin main
 ```
@@ -476,6 +513,7 @@ git push origin main
 **还没 push：**
 
 ```bash
+# 下面这段：密钥还没 push 时的补救——撤销提交 + 把密钥文件挡在 .gitignore 后面
 # 1️⃣ 立刻去服务商后台重置密钥（AWS / OpenAI / GitHub Token / 数据库密码……）
 # 2️⃣ 撤销这次提交，改动还在（--soft），先把它挡在 .gitignore 后面再提交
 git reset --soft HEAD~1
@@ -487,6 +525,7 @@ git commit -m "chore: 忽略 .env"
 **已经 push 了：**
 
 ```bash
+# 下面这段：密钥已经 push 时的补救——用新提交抵消（最稳，别人 pull 不会冲突）
 # 用一个新提交抵消掉（最稳，别人 pull 不会冲突）
 git revert <那个提交的 hash>
 git push origin main

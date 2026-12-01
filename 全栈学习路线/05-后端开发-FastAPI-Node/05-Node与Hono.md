@@ -37,6 +37,7 @@ updated: 2026-11-29
 ## 2. 三大基础模块
 
 ```js
+// 下面这段：Node 三大基础模块——fs 读写文件、Buffer 处理二进制、Stream 流式过数据、EventEmitter 做事件通知
 // fs：常规读写（ promise 版）
 import { readFile, writeFile } from "node:fs/promises";
 const text = await readFile("config.json", "utf8");
@@ -50,6 +51,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
+// pipeline 把各流串起来并统一处理错误：中途出错会销毁所有流，不会漏写半截文件
 await pipeline(createReadStream("big.log"), createGzip(), createWriteStream("big.log.gz"));
 
 // EventEmitter：观察者模式
@@ -67,12 +69,14 @@ Node 执行 JS 是单线程的，8 核机器上跑一个 node 进程只用一个
 或 **worker_threads（共享内存场景）**。Web 服务用前者——§3 之后你部署的每个 Hono 服务都靠它：
 
 ```js
+// 下面这段：cluster 多进程模型——主进程按 CPU 核数 fork worker，worker 挂掉自动补
 // cluster.js
 import cluster from "node:cluster";
 import os from "node:os";
 import process from "node:process";
 
 if (cluster.isPrimary) {
+  // 按核数定 worker 数量，超过核数只会互相抢 CPU
   const n = os.cpus().length;
   for (let i = 0; i < n; i++) cluster.fork();       // 每个核一个 worker
   cluster.on("exit", w => cluster.fork());          // 挂了自动补
@@ -92,8 +96,10 @@ if (cluster.isPrimary) {
 2026 主流：**pnpm + tsx + TypeScript**。
 
 ```bash
+# 下面这段：初始化一个 TypeScript + tsx 的 Node 项目骨架
 mkdir conduit && cd conduit
 pnpm init
+# -D = devDependencies，运行期不装进生产依赖
 pnpm add -D typescript tsx @types/node
 pnpm tsc --init  # 调到 "module": "ESNext", "moduleResolution": "Bundler"
 ```
@@ -131,6 +137,7 @@ Hono 优势：
 ## 5. Hono 入门
 
 ```bash
+# 下面这段：装 Hono 及 Node 适配器
 pnpm add hono @hono/node-server
 pnpm add -D @types/node
 ```
@@ -138,12 +145,14 @@ pnpm add -D @types/node
 `src/index.ts`：
 
 ```ts
+// 下面这段：Hono 最小可跑骨架——中间件、路径参数、JSON 响应、Node 适配器启动
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { logger } from "hono/logger";
 import { cors } from "hono/cors";
 
 const app = new Hono();
+// 中间件在路由之前注册，先 logger 再 cors，顺序决定执行顺序
 app.use(logger(), cors());
 
 app.get("/", c => c.json({ hello: "world" }));
@@ -174,12 +183,15 @@ pnpm add zod @hono/zod-validator
 ```
 
 ```ts
+// 下面这段：用 Zod 定义请求体 schema，校验通过后把强类型数据交给处理函数
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 
 const ArticleIn = z.object({
+  // min(1) 同时挡住空串："" 能过 max 但过不了 min
   title: z.string().min(1).max(120),
   body: z.string(),
+  // 缺省给个空数组，省得下游到处判空
   tags: z.array(z.string()).default([]),
 });
 
@@ -200,6 +212,7 @@ export type AppType = typeof app;
 前端：
 
 ```ts
+// 下面这段：前端用 hc<AppType> 做类型化 RPC——端点类型直接从后端 import，不用生成 OpenAPI
 import { hc } from "hono/client";
 import type { AppType } from "../server/src/index";
 
@@ -212,22 +225,27 @@ const res = await client.articles.$post({ json: { title: "Hi", body: "..." } });
 ## 7. JWT / 中间件 / 错误处理
 
 ```ts
+// 下面这段：JWT 登录签发 + 中间件鉴权 + 全局错误处理
 import { jwt, sign } from "hono/jwt";
 
+// 密钥从环境变量读，别写死进代码；`!` 是告诉 TS "我保证它有值"，实际漏配会在运行时炸
 const SECRET = process.env.JWT_SECRET!;
 
 app.post("/auth/login", async c => {
   const { email, password } = await c.req.json();
   const user = await authenticate(email, password);
   if (!user) return c.json({ error: "bad creds" }, 401);
+  // exp 用秒级时间戳：加 1800 = 30 分钟后过期，密码类令牌别给太长
   const token = await sign({ sub: user.id, exp: Math.floor(Date.now()/1000) + 1800 }, SECRET);
   return c.json({ access_token: token });
 });
 
 const protect = jwt({ secret: SECRET });
 
+// 只给 /me 这棵子树挂鉴权，其余路由不受影响
 app.use("/me", protect);
 app.get("/me", c => {
+  // 校验通过后 payload 才会被塞进 context
   const payload = c.get("jwtPayload");
   return c.json({ id: payload.sub });
 });
@@ -246,6 +264,7 @@ app.onError((err, c) => {
 类型友好的 SQL builder + migration，比 Prisma 轻、比裸 SQL 安全。
 
 ```bash
+# 下面这段：装 Drizzle ORM 与迁移工具
 pnpm add drizzle-orm postgres
 pnpm add -D drizzle-kit
 ```
@@ -253,11 +272,14 @@ pnpm add -D drizzle-kit
 `db/schema.ts`（注意关注 / 点赞是**多对多**，要中间表）：
 
 ```ts
+// 下面这段：Drizzle schema 定义——两张一对多表 + 一张多对多中间表
 import { pgTable, serial, text, timestamp, integer, boolean, primaryKey } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: serial("id").primaryKey(),
+  // unique 建唯一索引，登录查重靠它
   email: text("email").notNull().unique(),
+  // 只存哈希，别存明文
   passwordHash: text("password_hash").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
@@ -266,7 +288,9 @@ export const articles = pgTable("articles", {
   id: serial("id").primaryKey(),
   title: text("title").notNull(),
   body: text("body").notNull(),
+  // 默认草稿状态，发出去才置 true
   published: boolean("published").notNull().default(false),
+  // 外键指向 users.id
   authorId: integer("author_id").references(() => users.id).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
@@ -275,16 +299,19 @@ export const articles = pgTable("articles", {
 export const follows = pgTable("follows", {
   followerId: integer("follower_id").references(() => users.id).notNull(),
   followeeId: integer("followee_id").references(() => users.id).notNull(),
+  // 复合主键防重复关注
 }, (t) => [primaryKey({ columns: [t.followerId, t.followeeId] })]);
 ```
 
 `db/client.ts`：
 
 ```ts
+// 下面这段：把 postgres 客户端包成 drizzle 实例，schema 传进去才有关系查询能力
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "./schema";          // ← 别漏，传进 drizzle() 才有关系查询能力
 
+// postgres.js 客户端自带连接池
 const sql = postgres(process.env.DATABASE_URL!);
 export const db = drizzle(sql, { schema });
 ```
@@ -292,10 +319,12 @@ export const db = drizzle(sql, { schema });
 `drizzle.config.ts`（没有它 drizzle-kit 不知道扫哪）：
 
 ```ts
+// 下面这段：drizzle-kit 的配置——告诉它扫哪个 schema、迁移文件放哪、连哪个库
 import { defineConfig } from "drizzle-kit";
 
 export default defineConfig({
   schema: "./db/schema.ts",
+  // 生成的 SQL 迁移文件放这
   out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: { url: process.env.DATABASE_URL! },
@@ -305,13 +334,16 @@ export default defineConfig({
 查询（五种基本动作）：
 
 ```ts
+// 下面这段：Drizzle 五种基本查询——查列表、查单条、多条件、插入、更新、删除
 import { eq, desc, and } from "drizzle-orm";
 
 const list = await db.select().from(articles).orderBy(desc(articles.createdAt)).limit(20);
 const one  = await db.select().from(articles).where(eq(articles.id, 42));
 const mine = await db.select().from(articles).where(
   and(eq(articles.authorId, uid), eq(articles.published, true)));   // 多条件
+// returning 把插入后的行拿回来
 const inserted = await db.insert(articles).values({ title, body, authorId }).returning();
+// 忘了 where 就是全表改
 await db.update(articles).set({ title: "new" }).where(eq(articles.id, 42));
 await db.delete(articles).where(eq(articles.id, 42));
 ```
@@ -324,6 +356,7 @@ await db.delete(articles).where(eq(articles.id, 42));
 Hono 的模块化和 Express Router 同思路，且**类型可合并**：
 
 ```ts
+// 下面这段：用 app.route() 把端点拆成模块，再用 typeof app 导出合并后的类型
 // routes/auth.ts
 import { Hono } from "hono";
 export const auth = new Hono()
@@ -336,6 +369,7 @@ export const articles = new Hono()
   .get("/", c => c.json({ articles: await listArticles() }))
   .get("/slug/:slug", c => c.json({ article: await bySlug(c.req.param("slug")) }))
   .use("/:slug", authGuard)                      // 子树挂守卫
+  // 204 不能带 body
   .delete("/:slug", c => c.body(null, 204));
 
 // index.ts —— 组装 + 导出合并后的类型给前端 hc
@@ -358,8 +392,10 @@ export type AppType = typeof app;   // 前端 hc<AppType> 能看到全部端点
 否则官方 Hurl 测试集过不了（第 07 篇辨析框有对照表）：
 
 ```ts
+// 下面这段：全局错误处理统一转成 Conduit 规范的 {"errors": {"body": [...]}} 形状
 app.onError((err, c) => {
   if (err instanceof ZodError)
+    // 校验失败回 422，把每条 issue 的 message 摊成数组
     return c.json({ errors: { body: err.issues.map(i => i.message) } }, 422);
   console.error(err);
   return c.json({ errors: { body: ["internal error"] } }, 500);
@@ -369,8 +405,11 @@ app.onError((err, c) => {
 密码哈希（§实战要求 bcryptjs）：
 
 ```ts
+// 下面这段：bcryptjs 密码哈希——加盐哈希 + 比对
 import bcrypt from "bcryptjs";
+// 10 是 cost，越大越慢越安全
 const hash = await bcrypt.hash(password, 10);
+// 比对别自己写相等判断，salt 每次都不同
 const ok = await bcrypt.compare(password, hash);
 ```
 
@@ -380,16 +419,19 @@ Hono 的 `app` 本身就是 fetch handler，测试**无需 listen 端口**，直
 这是第 07 篇 pytest 那套的 TS 对应物（章验收要求 Hono 版也能工作，测试是它的一部分）：
 
 ```bash
+# 下面这段：装 vitest 测试框架
 pnpm add -D vitest
 ```
 
 ```ts
+// 下面这段：vitest 直接调 app.request() 测 Hono，不用起端口监听
 // tests/conduit.test.ts
 import { describe, expect, it } from "vitest";
 import { app } from "../index";
 
 describe("conduit shape", () => {
   it("login returns user.token（注意是规范形状，不是顶层 access_token）", async () => {
+    // request() 直接构造一个 Request 交给 app.fetch，参数跟 fetch 一样
     const res = await app.request("/api/users/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -419,6 +461,7 @@ describe("conduit shape", () => {
 Node adapter 下 WebSocket：
 
 ```ts
+// 下面这段：在 Node adapter 里挂 WebSocket——先 createNodeWebSocket，再 injectWebSocket 到 server
 import { createNodeWebSocket } from "@hono/node-ws";
 
 const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
@@ -432,12 +475,14 @@ app.get(
 );
 
 const server = serve({ fetch: app.fetch, port: 8000 });
+// 少了这行，/ws 路由就只是普通 HTTP，不会升级连接
 injectWebSocket(server);
 ```
 
 SSE 用 `streamSSE`：
 
 ```ts
+// 下面这段：用 streamSSE 做服务端推送，每秒推一个 tick
 import { streamSSE } from "hono/streaming";
 
 app.get("/sse/clock", c =>
@@ -445,6 +490,7 @@ app.get("/sse/clock", c =>
     let i = 0;
     while (true) {
       await stream.writeSSE({ event: "tick", data: String(i++) });
+      // 必须让出事件循环，不然这个死循环会把整个进程占死
       await stream.sleep(1000);
     }
   })
@@ -456,6 +502,7 @@ app.get("/sse/clock", c =>
 Hono 同一份代码可部署到 CF Workers——免费、全球节点、冷启动 0ms。注意：CF Workers 没 Node API（没 `fs`），数据库走 D1 / Hyperdrive / Neon serverless driver。
 
 ```bash
+# 下面这段：装 wrangler 并把同一份 Hono 代码部署到 Cloudflare Workers
 pnpm add -D wrangler
 pnpm wrangler init          # 生成 wrangler.toml，main 指向 src/index.ts
 pnpm wrangler deploy        # 入口以 wrangler.toml 的 main 为准
@@ -468,6 +515,7 @@ pnpm wrangler deploy        # 入口以 wrangler.toml 的 main 为准
 Bun 是 JS 运行时 + 包管理 + bundler。官方 benchmark 里启动和 HTTP 吞吐显著快于 Node（不同负载下 2 倍到数倍不等，第三方复测差距往往更小——别信单一口径，拿你自己的服务压一遍）。原生 TS、原生 fetch、内置 SQLite。但生态成熟度仍落后 Node 一截，2026 更适合工具型脚本与 Edge。
 
 ```bash
+# 下面这段：用 Bun 当运行时——init 建项目、加依赖、watch 模式跑起来
 bun init
 bun add hono
 bun --watch src/index.ts

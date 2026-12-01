@@ -57,14 +57,22 @@ updated: 2026-11-28
 打开 VS Code，新建 `hello.html`，输入下面内容（敲 `!` 然后按 Tab，VS Code 会自动生成骨架）：
 
 ```html
+<!-- 文档类型声明：固定写 <!DOCTYPE html>，告诉浏览器这是 HTML5 文档 -->
 <!DOCTYPE html>
+<!-- 根元素，整页内容都包在里面；lang 声明内容语言，利于翻译和朗读 -->
 <html lang="zh-CN">
+<!-- head 是文档头部，里面放元信息，不会显示在页面上 -->
 <head>
+  <!-- 声明字符编码为 UTF-8；不写它，中文会显示成乱码 -->
   <meta charset="UTF-8">
+  <!-- 页面标题：显示在浏览器标签页上，也是搜索引擎看重的字段 -->
   <title>我的第一个网页</title>
 </head>
+<!-- body 是页面主体，所有用户看得见的内容都放在这里 -->
 <body>
+  <!-- h1 是最高级别的标题，一个页面里最重要的标题用它 -->
   <h1>你好，世界！</h1>
+  <!-- p 是段落标签，一行普通文字用它包裹 -->
   <p>这是我用 HTML 写的第一行字。</p>
 </body>
 </html>
@@ -81,6 +89,7 @@ updated: 2026-11-28
 ### 2.1 五大必备元素
 
 ```html
+<!-- 下面这段：一个 HTML 文档的五个必备元素——DOCTYPE 声明、根元素、head 头部、body 主体 -->
 <!DOCTYPE html>           <- 告诉浏览器：我是 HTML5
 <html lang="zh-CN">       <- 根标签，lang 用于翻译/朗读
   <head>...</head>        <- 头部：元信息（不显示）
@@ -91,11 +100,17 @@ updated: 2026-11-28
 ### 2.2 head 里必装的"五件套"
 
 ```html
+<!-- head 头部：下面的元信息都不会显示在页面上，但共同决定浏览器和搜索引擎如何理解本页 -->
 <head>
+  <!-- UTF-8 编码声明：不写它中文会变成乱码 -->
   <meta charset="UTF-8">
+  <!-- 视口设置：让页面在手机上按真实宽度显示；不写它，手机会显示一个被缩小的小字版页面 -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- 浏览器标签页上显示的标题，也是 SEO 最重要的字段之一 -->
   <title>张三的个人主页 | 全栈工程师</title>
+  <!-- 搜索结果里展示的页面摘要，搜索引擎会参考这段文字 -->
   <meta name="description" content="张三的简历与作品集，专注 Python/Web 开发。">
+  <!-- Open Graph：把链接分享到微信 / Twitter 时，卡片上显示的封面图 -->
   <meta property="og:image" content="https://example.com/cover.png">
 </head>
 ```
@@ -117,6 +132,7 @@ updated: 2026-11-28
 非语义化（旧写法 ❌）：
 
 ```html
+<!-- 旧写法：全靠 div + class，浏览器和屏幕阅读器无法知道这块区域是什么 -->
 <div class="header">...</div>
 <div class="nav">...</div>
 <div class="content">...</div>
@@ -125,6 +141,7 @@ updated: 2026-11-28
 语义化（HTML5 ✅）：
 
 ```html
+<!-- HTML5 语义化写法：标签名本身就说明这块区域是什么，不用靠 class 猜 -->
 <header>...</header>
 <nav>...</nav>
 <main>...</main>
@@ -168,24 +185,30 @@ updated: 2026-11-28
 ### 3.4 通用标签速查
 
 ```html
+<!-- 常用标签速查：先记个大概，用到了再查文档；代码里这些说明都是注释，浏览器不显示 -->
 <h1>一级标题</h1> ... <h6>六级</h6>   <!-- 一页只用 1 个 h1 -->
 <p>段落文字。</p>
 <a href="https://google.com">链接</a>
+<!-- href 以 mailto: 开头：点击不是打开网页，而是打开邮件客户端 -->
 <a href="mailto:me@x.com">发邮件</a>
+<!-- alt 是图片的替代文字：加载失败时显示，屏幕阅读器也朗读它，必须写 -->
 <img src="cat.jpg" alt="一只橘猫" />
 <br>  <!-- 换行 -->
 <hr>  <!-- 水平分割线 -->
 
+<!-- ul 是无序列表（前面是圆点），每一项用 li 包起来 -->
 <ul>无序列表
   <li>项 1</li>
   <li>项 2</li>
 </ul>
 
+<!-- ol 是有序列表（前面自动带 1、2、3 编号），适合"步骤"类内容 -->
 <ol>有序列表
   <li>第 1 步</li>
   <li>第 2 步</li>
 </ol>
 
+<!-- div / span 是"无语义"的通用容器：只负责排版分组，本身不说明内容类型 -->
 <div>块级容器（无语义）</div>
 <span>行内容器（无语义）</span>
 ```
@@ -201,13 +224,18 @@ updated: 2026-11-28
 ### 4.1 基础结构
 
 ```html
+<!-- form：表单容器；action 是提交到的后端地址，method="POST" 表示提交方式 -->
 <form action="/submit" method="POST">
+  <!-- label 是输入框的文字说明；for 指向下方 input 的 id，点文字也能聚焦到输入框 -->
   <label for="name">姓名：</label>
+  <!-- 文本输入框；required 表示必填，不填提交会被浏览器拦下 -->
   <input id="name" name="name" type="text" required>
 
   <label for="email">邮箱：</label>
+  <!-- type="email" 会按邮箱格式自动校验，手机上还会弹出带 @ 的键盘 -->
   <input id="email" name="email" type="email" required>
 
+  <!-- type="submit"：点击后把表单按 action 提交出去 -->
   <button type="submit">提交</button>
 </form>
 ```
@@ -232,10 +260,14 @@ updated: 2026-11-28
 ### 4.3 校验属性
 
 ```html
+<!-- 原生表单校验：不写一行 JS，浏览器在提交时自动检查并弹红框提示 -->
 <input type="text" required>                      <!-- 必填 -->
+<!-- min/max 限定数字的可选范围，超出范围提交会被拦下 -->
 <input type="number" min="0" max="100">           <!-- 数字范围 -->
+<!-- pattern 是正则表达式，这里要求恰好 6 位数字，不匹配就报错 -->
 <input type="text" pattern="[0-9]{6}">            <!-- 6 位数字 -->
 <input type="email">                              <!-- 自动校验邮箱格式 -->
+<!-- textarea 是多行文本框；minlength/maxlength 限制最少/最多输入字数 -->
 <textarea minlength="10" maxlength="500"></textarea>
 ```
 
@@ -244,17 +276,21 @@ updated: 2026-11-28
 ### 4.4 select / textarea / fieldset
 
 ```html
+<!-- fieldset：把一组相关字段"圈成一组"的容器，legend 是这个组的标题 -->
 <fieldset>
   <legend>个人信息</legend>
 
   <label>城市：
+    <!-- select 是下拉选择框；name 是提交给后端时的字段名 -->
     <select name="city">
+      <!-- value 才是提交给后端的值，尖括号里显示的是给人看的文字 -->
       <option value="bj">北京</option>
       <option value="sh">上海</option>
     </select>
   </label>
 
   <label>留言：
+    <!-- textarea 是多行文本框，rows 决定默认显示几行 -->
     <textarea name="msg" rows="4"></textarea>
   </label>
 </fieldset>
@@ -270,9 +306,12 @@ updated: 2026-11-28
 <summary>点击查看答案</summary>
 
 ```html
+<!-- 登录表单：input 直接写在 label 里，点文字也能聚焦；required 保证必填 -->
 <form>
   <label>邮箱：<input type="email" name="email" required></label><br>
+  <!-- minlength="6"：密码至少 6 位，不足会被浏览器拦下 -->
   <label>密码：<input type="password" name="pwd" required minlength="6"></label><br>
+  <!-- checkbox 是勾选框，value 是勾选后提交的值 -->
   <label><input type="checkbox" name="remember"> 记住我</label><br>
   <button type="submit">登录</button>
 </form>
@@ -284,6 +323,7 @@ updated: 2026-11-28
 ## 五、表格
 
 ```html
+<!-- 表格骨架：thead 放表头行，tbody 放数据行，tr 是一行，th/td 是单元格 -->
 <table>
   <thead>
     <tr><th>姓名</th><th>年龄</th></tr>
@@ -314,18 +354,25 @@ updated: 2026-11-28
 
 ```html
 <!-- 基础 -->
+<!-- 基础写法：width/height 写死尺寸可给浏览器预留位置，避免图片加载后页面跳动 -->
+<!-- loading="lazy" 让浏览器等图片快滚进视口才开始下载，首屏流量省下来 -->
 <img src="cat.jpg" alt="一只橘猫" width="400" height="300" loading="lazy">
 
 <!-- 响应式（不同屏幕加载不同尺寸） -->
+<!-- 响应式：srcset 列出多张不同尺寸的图，浏览器按屏幕宽度自动挑一张，sizes 描述不同断点下图片显示多宽 -->
 <img src="cat-800.jpg"
      srcset="cat-400.jpg 400w, cat-800.jpg 800w, cat-1600.jpg 1600w"
      sizes="(max-width: 600px) 100vw, 50vw"
      alt="橘猫">
 
 <!-- 不同格式（浏览器选最优） -->
+<!-- picture：从上到下列出多种格式，浏览器支持哪个就选哪个，都不认识就落到最后的 img -->
 <picture>
+  <!-- AVIF 压缩率最高，是现在的优先选项 -->
   <source srcset="cat.avif" type="image/avif">
+  <!-- WebP 是兼容性较好的现代格式，作为第二选择 -->
   <source srcset="cat.webp" type="image/webp">
+  <!-- 兜底：老浏览器两者都不支持时，用这张传统格式的图 -->
   <img src="cat.jpg" alt="橘猫">
 </picture>
 ```
@@ -340,6 +387,7 @@ updated: 2026-11-28
 ### 6.2 视频和音频
 
 ```html
+<!-- video/audio 加 controls 才会出现播放器控件；poster 指定视频未播放前显示的封面图 -->
 <video src="movie.mp4" controls width="600" poster="cover.jpg"></video>
 <audio src="music.mp3" controls></audio>
 ```
@@ -363,16 +411,21 @@ updated: 2026-11-28
 ### 7.2 ARIA 属性
 
 ```html
+<!-- aria-label：元素本身没有可见文字时，用它给屏幕阅读器一个"朗读用的名字" -->
 <!-- 没有可见文字的图标按钮 -->
 <button aria-label="关闭对话框">×</button>
 
 <!-- 用其他元素标注 -->
+<!-- aria-labelledby：不用在元素里写文字，而是引用页面上另一个元素的 id 当名字 -->
 <input id="search" aria-labelledby="search-label">
 <span id="search-label">搜索商品</span>
 
+<!-- div 没有内置键盘行为，role 声明"它是什么"，tabindex 决定能否被 Tab 键选中 -->
 <!-- 自定义 tab -->
 <div role="tablist">
+  <!-- tabindex="0"：可被 Tab 键聚焦，进入键盘操作顺序 -->
   <div role="tab" tabindex="0">概览</div>
+  <!-- tabindex="-1"：不进入 Tab 顺序，但代码仍可控制它聚焦（常配合方向键切换） -->
   <div role="tab" tabindex="-1">详情</div>
 </div>
 ```
@@ -400,9 +453,14 @@ updated: 2026-11-28
 放在网站根目录 `/robots.txt`：
 
 ```
+# robots.txt 放在网站根目录，是给搜索引擎爬虫看的"交通规则"，不是给浏览器看的
+# User-agent 声明规则对哪个爬虫生效，* 表示所有爬虫
 User-agent: *
+# Allow 是允许抓取的路径，/ 表示整站都允许
 Allow: /
+# Disallow 是禁止抓取的路径，/admin/ 后台不希望被搜索引擎收录
 Disallow: /admin/
+# Sitemap 告诉爬虫本站的页面清单在哪，便于发现新页面
 Sitemap: https://example.com/sitemap.xml
 ```
 
@@ -412,7 +470,9 @@ Sitemap: https://example.com/sitemap.xml
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- urlset 是站点地图的根节点；xmlns 是命名空间声明，指向 sitemap 官方规范，照抄即可 -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <!-- 每个 <url> 描述一个页面，<loc> 就是该页面的完整网址 -->
   <url><loc>https://example.com/</loc></url>
   <url><loc>https://example.com/about</loc></url>
 </urlset>
@@ -421,11 +481,13 @@ Sitemap: https://example.com/sitemap.xml
 ### 8.3 Open Graph（分享卡片）
 
 ```html
+<!-- Open Graph：分享链接时卡片上显示的标题、描述、封面图，og: 前缀的 meta 专供社交平台抓取 -->
 <meta property="og:title" content="张三的简历">
 <meta property="og:description" content="全栈工程师">
 <meta property="og:image" content="https://example.com/cover.png">
 <meta property="og:url" content="https://example.com">
 <!-- Twitter/X 专用卡（可选增强；多数平台已直接读 OG，加这两行更稳） -->
+<!-- twitter:card 指定卡片样式为"大图摘要"，twitter:site 标注作者账号 -->
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@zhangsan">
 ```
@@ -433,7 +495,9 @@ Sitemap: https://example.com/sitemap.xml
 ### 8.4 JSON-LD（结构化数据）
 
 ```html
+<!-- JSON-LD：以 JSON 形式写结构化数据，包在特殊类型的 script 里，页面上不显示，只给搜索引擎读 -->
 <script type="application/ld+json">
+<!-- @context 声明遵循 schema.org 规范，@type 声明这是"人物"类型的数据 -->
 {
   "@context": "https://schema.org",
   "@type": "Person",
@@ -457,6 +521,7 @@ Sitemap: https://example.com/sitemap.xml
 ### 完整答案
 
 ```html
+<!-- 完整简历页：head 放元信息，body 按 语义区块 从上到下排列，没有样式也应结构清晰 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -467,9 +532,11 @@ Sitemap: https://example.com/sitemap.xml
 </head>
 <body>
 
+  <!-- 页眉区：姓名 + 一句话定位 + 页内导航 -->
   <header>
     <h1>张三</h1>
     <p>全栈工程师 · 北京</p>
+    <!-- 页内导航：href="#xxx" 是锚点链接，点击跳到同页 id 为 xxx 的位置 -->
     <nav>
       <ul>
         <li><a href="#about">关于</a></li>
@@ -479,20 +546,25 @@ Sitemap: https://example.com/sitemap.xml
     </nav>
   </header>
 
+  <!-- 主体区：main 全页只出现一个，是"页面真正内容"的容器 -->
   <main>
+    <!-- 区块一：关于我；section 是带主题的分组，id 供导航锚点跳转 -->
     <section id="about">
       <h2>关于我</h2>
       <p>5 年经验的全栈工程师，擅长 <mark>Python</mark> 与 <mark>React</mark>。</p>
+      <!-- figure 是"图 + 说明"的组合，figcaption 是图下面的说明文字 -->
       <figure>
         <img src="me.jpg" alt="张三的工作照" loading="lazy">
         <figcaption>2024 年于公司年会</figcaption>
       </figure>
     </section>
 
+    <!-- 区块二：工作经历；每条经历用 article 独立成篇，便于单独引用 -->
     <section id="exp">
       <h2>工作经历</h2>
       <article>
         <h3>ABC 公司 · 高级工程师</h3>
+        <!-- datetime 是机器可读的标准日期，显示的则是给人看的文字 -->
         <time datetime="2022-03">2022.03</time> - 至今
         <ul>
           <li>负责后端 API 开发</li>
@@ -501,6 +573,7 @@ Sitemap: https://example.com/sitemap.xml
       </article>
     </section>
 
+    <!-- 区块三：联系我；aria-labelledby 引用下方标题的 id，让屏幕阅读器正确朗读区块名 -->
     <section id="contact" aria-labelledby="contact-title">
       <h2 id="contact-title">联系我</h2>
       <form action="/submit" method="POST">
@@ -515,6 +588,7 @@ Sitemap: https://example.com/sitemap.xml
     </section>
   </main>
 
+  <!-- 页脚区：版权信息 -->
   <footer>
     <p>&copy; <time datetime="2026">2026</time> 张三</p>
   </footer>

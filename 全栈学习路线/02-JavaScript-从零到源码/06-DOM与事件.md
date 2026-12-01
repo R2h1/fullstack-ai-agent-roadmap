@@ -34,6 +34,7 @@ updated: 2026-11-26
 > 📖 **类比**：HTML 像一栋房子的设计图，DOM 就是这栋房子的"3D 模型"。你用 JS 在模型上敲敲打打，浏览器把变化"重新渲染"成你看到的页面。
 
 ```html
+<!-- 这段 HTML 会被浏览器解析成下面的 DOM 树：标签变节点、属性变节点属性、文本变文本节点 -->
 <html>
   <body>
     <h1>标题</h1>
@@ -67,6 +68,7 @@ document
 ## 🔍 二、选择元素
 
 ```javascript
+// 下面这段：四种选元素的方式——getElementById 最快，querySelector 选单个，querySelectorAll 返回静态 NodeList，老 API 返回动态 HTMLCollection
 // 1. 单个：getElementById（最快）
 const el = document.getElementById('app');
 
@@ -74,6 +76,7 @@ const el = document.getElementById('app');
 const btn = document.querySelector('.btn-primary');
 
 // 3. 多个 CSS 选择器（返回 NodeList）
+// NodeList 是静态快照：之后新增的 .item 不会自动进列表，得重新 querySelectorAll 一次
 const items = document.querySelectorAll('.item');
 items.forEach(it => console.log(it));
 
@@ -91,6 +94,7 @@ document.getElementsByTagName('div');
 ### 创建 + 插入
 
 ```javascript
+// 下面这段：节点的增删改查——createElement 造节点，appendChild/insertBefore 挂到树上，改属性用 classList / dataset / style
 const div = document.createElement('div');
 div.textContent = '我是新元素';
 div.className = 'box';
@@ -110,6 +114,7 @@ oldNode.remove();                // 删除自己
 ### 修改属性
 
 ```javascript
+// 下面这段：改元素属性的四类接口——classList 管类名、dataset 管 data-*、style 管行内样式、setAttribute 管通用属性
 // classList（推荐）
 el.classList.add('active');
 el.classList.remove('hidden');
@@ -140,6 +145,7 @@ el.removeAttribute('disabled');
 | `innerHTML` | **解析 HTML** | ⚠️ XSS 风险 |
 
 ```javascript
+// 下面这段：三种写文本的方式——textContent 纯文本最安全，innerText 受 CSS 影响，innerHTML 会解析 HTML 有 XSS 风险
 el.textContent = '<b>你好</b>';   // 显示字面量 <b>你好</b>
 el.innerHTML = '<b>你好</b>';     // 显示加粗的 你好
 
@@ -155,6 +161,7 @@ el.textContent = userInput; // ✅
 ### 基本绑定
 
 ```javascript
+// 下面这段：事件绑定的三件套——addEventListener 绑、removeEventListener 解绑（函数引用要一致）、第三个参数控制 once/capture/passive
 const btn = document.querySelector('#btn');
 
 function handleClick(e) {
@@ -175,6 +182,7 @@ btn.addEventListener('click', handler, {
 ### 事件对象 event
 
 ```javascript
+// 下面这段：事件对象上最常用的几个字段——target 是真被点的元素，currentTarget 是绑监听器的元素，clientX/Y 是鼠标坐标
 btn.addEventListener('click', (e) => {
   e.target;         // 真正被点击的元素
   e.currentTarget;  // 绑定监听器的元素（= btn）
@@ -206,6 +214,7 @@ btn.addEventListener('click', (e) => {
 ```
 
 ```javascript
+// 下面这段：事件流的三个阶段——第三个参数 true 走捕获阶段，冒泡是默认，点内层时的输出顺序是"外层捕获 → 内层 → 外层冒泡"
 outer.addEventListener('click', () => console.log('外层捕获'), true);  // 捕获
 outer.addEventListener('click', () => console.log('外层冒泡'));        // 冒泡
 inner.addEventListener('click', () => console.log('内层'));
@@ -218,6 +227,7 @@ inner.addEventListener('click', () => console.log('内层'));
 > 💡 **核心思想**：把监听器绑在父元素上，通过 `e.target` 判断真正被点的子元素。
 
 ```javascript
+// 下面这段：事件委托的两种写法——笨办法给每个 li 绑监听器，委托只在父元素上绑一个、再用 e.target.matches 区分子元素
 // ❌ 笨办法：每个 li 都绑监听器（100 个就 100 个）
 document.querySelectorAll('li').forEach(li => {
   li.addEventListener('click', () => { /* ... */ });
@@ -242,11 +252,13 @@ ul.addEventListener('click', (e) => {
 ## 🖱️ 六、拖拽实战
 
 ```javascript
+// 下面这段：拖拽的固定套路——mousedown 记下抓取点与元素的偏移，mousemove 用"偏移+鼠标位置"更新坐标，mouseup 结束
 const box = document.querySelector('.draggable');
 let offsetX, offsetY, dragging = false;
 
 box.addEventListener('mousedown', (e) => {
   dragging = true;
+  // 用"鼠标位置 - 元素当前左上角"算出抓取点相对元素的偏移，之后每帧只更新 left/top
   offsetX = e.clientX - box.offsetLeft;
   offsetY = e.clientY - box.offsetTop;
 });
@@ -273,6 +285,7 @@ document.addEventListener('mouseup', () => dragging = false);
 > 📖 **场景**：搜索框输入完毕再请求、窗口 resize 完成才计算。
 
 ```javascript
+// 下面这段：手写防抖——每次触发都重置定时器，只有"停下来 delay 毫秒"后的那一次才真正执行；fn.apply 负责把 this 和参数透传出去
 function debounce(fn, delay = 300) {
   let timer;
   return function (...args) {
@@ -290,6 +303,7 @@ input.addEventListener('input', (e) => search(e.target.value));
 > 📖 **场景**：滚动加载更多、按钮防连点。
 
 ```javascript
+// 下面这段：手写节流——用 last 记录上次执行的时间，间隔没到就跳过，保证"最多每 delay 毫秒执行一次"
 function throttle(fn, delay = 300) {
   let last = 0;
   return function (...args) {
@@ -312,7 +326,9 @@ function throttle(fn, delay = 300) {
 ## 🎬 八、动画利器 requestAnimationFrame
 
 ```javascript
+// 下面这段：rAF 动画循环——每次把 left 加 1px，没到终点就再请求下一帧；浏览器在下一帧绘制前执行回调，天然约 60fps
 function animate() {
+  // parseFloat 把 style 里的字符串转回数字（读不到时用 0 兜底），加 1 后再拼回像素字符串写回 style
   box.style.left = (parseFloat(box.style.left || 0) + 1) + 'px';
   if (parseFloat(box.style.left) < 500) {
     requestAnimationFrame(animate);
@@ -328,6 +344,7 @@ requestAnimationFrame(animate);
 ## 👀 九、三大 Observer
 
 ```javascript
+// 下面这段：三大 Observer 的用途——IntersectionObserver 看是否进视口，ResizeObserver 看尺寸变化，MutationObserver 看 DOM 变化
 // 1. 元素是否进入视口（图片懒加载、无限滚动）
 const io = new IntersectionObserver((entries) => {
   entries.forEach(e => {
@@ -349,12 +366,14 @@ new MutationObserver(records => { /* ... */ })
 ## 🏋️ 十、综合实战：TodoList（事件委托版）
 
 ```html
+<!-- 这三个是 TodoList 的骨架：一个输入框、一个添加按钮、一个任务列表容器（下面的 JS 只往 #list 里塞 li） -->
 <input id="input" placeholder="输入任务" />
 <button id="add">添加</button>
 <ul id="list"></ul>
 ```
 
 ```javascript
+// 下面这段：TodoList 核心逻辑——添加任务用 createElement 拼结构、文本一律走 textContent（防 XSS），删除靠事件委托一个监听器搞定
 const list = document.querySelector('#list');
 const input = document.querySelector('#input');
 
@@ -393,9 +412,11 @@ list.addEventListener('click', (e) => {
 Monaco 就是 VS Code 的编辑器内核，用官方 AMD loader 接入最快：
 
 ```html
+<!-- Monaco 接入三步：给一个容器 div、引入官方 AMD loader、require.config 配好 vs 路径后异步 require 主模块 -->
 <div id="editor" style="height: 300px"></div>
 <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52/min/vs/loader.js"></script>
 <script>
+  // paths 里的 vs 必须指向 monaco 的 min/vs 目录，loader 才能自己拼出各子模块的 URL
   require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52/min/vs' } });
   require(['vs/editor/editor.main'], () => {
     window.editor = monaco.editor.create(document.getElementById('editor'), {
@@ -415,6 +436,7 @@ Monaco 就是 VS Code 的编辑器内核，用官方 AMD loader 接入最快：
 用户代码必须关进 iframe——改 document、alert 轰炸都炸不到外层：
 
 ```javascript
+// 下面这段：沙盒的执行核心——把三份代码拼成一整页 HTML 交给 iframe 的 srcdoc 整体重建，帧内把日志通过 postMessage 转发给父页面
 function run({ html, css, js }) {
   const doc = `<!DOCTYPE html><html><head><style>${css}</style></head><body>${html}
     <script>
@@ -427,6 +449,7 @@ function run({ html, css, js }) {
 ```
 
 ```html
+<!-- sandbox 属性就是 iframe 的安全开关：只给 allow-scripts，帧内脚本拿不到同源权限，也就碰不到父页面 -->
 <iframe id="preview" sandbox="allow-scripts"></iframe>
 ```
 
@@ -438,6 +461,7 @@ function run({ html, css, js }) {
 三份代码轻松超过 URL 长度上限，用 `lz-string`——它的 `compressToEncodedURIComponent` 直接产出 URL 安全字符集：
 
 ```javascript
+// 下面这段：URL 分享的双向过程——压缩时把三份代码转成 URL 安全字符写入 hash，加载时从 hash 读回来解压还原
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
 
 const share = (state) => { location.hash = compressToEncodedURIComponent(JSON.stringify(state)); };
@@ -447,6 +471,7 @@ const load  = () => location.hash && JSON.parse(decompressFromEncodedURIComponen
 ### 11.4 localStorage：历史版本
 
 ```javascript
+// 下面这段：localStorage 存历史——读出旧记录、新状态插到最前、只保留最近 20 版写回（localStorage 只存字符串，对象要先过 JSON）
 const save = (state) => {
   const hist = JSON.parse(localStorage.getItem('sandbox-hist') ?? '[]');
   hist.unshift({ at: Date.now(), state });
@@ -461,6 +486,7 @@ const save = (state) => {
 总纲要求「纯原生 + Web Components」，核心就两个 API：
 
 ```javascript
+// 下面这段：Web Components 的核心套路——自定义类继承 HTMLElement，元素插入 DOM 时在 shadow DOM 里铺自己的内部结构，样式与外界隔离
 class CodePane extends HTMLElement {
   connectedCallback() {                                   // 元素插入 DOM 时触发
     const root = this.attachShadow({ mode: 'open' });     // shadow DOM：样式隔离
@@ -496,6 +522,7 @@ customElements.define('code-pane', CodePane);
 ### 参考答案（节流前缘+后缘）
 
 ```javascript
+// 下面这段：节流的完整版——在基础版上增加前缘（leading，间隔起点立即触发一次）和后缘（trailing，间隔结束后补触发一次）两种模式
 function throttle(fn, delay, { leading = true, trailing = true } = {}) {
   let last = 0, timer;
   return function (...args) {
@@ -522,6 +549,7 @@ function throttle(fn, delay, { leading = true, trailing = true } = {}) {
 原理一句话：**容器总高撑出完整滚动条，可视区只渲染 `slice(start, end)` 几行，再用 `transform: translateY` 把这几行推到正确位置**——DOM 里永远只有十几二十个节点。
 
 ```javascript
+// 下面这段：虚拟滚动——幽灵 div 撑出完整滚动条，渲染时只创建可视区附近几行，用 transform 平移到正确位置，DOM 里始终只有几十个节点
 function virtualList(container, items, rowH = 30, buffer = 5) {
   container.style.overflow = 'auto';
   container.innerHTML = `<div class="phantom" style="height:${items.length * rowH}px;position:relative"></div>`;
@@ -530,6 +558,7 @@ function virtualList(container, items, rowH = 30, buffer = 5) {
   function render() {
     const top = container.scrollTop;
     const viewH = container.clientHeight;
+    // 由滚动位置算出要渲染的行范围：start 向上多留 buffer 防快速滚动露白，end 覆盖可视区高度再留 buffer
     const start = Math.max(0, Math.floor(top / rowH) - buffer);
     const end = Math.min(items.length, Math.ceil((top + viewH) / rowH) + buffer);
 

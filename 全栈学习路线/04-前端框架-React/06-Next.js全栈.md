@@ -58,6 +58,7 @@ updated: 2026-11-28
 ## 二、创建项目（5 分钟）
 
 ```bash
+# 下面这段：创建 Next.js 项目——交互式选项全选推荐，src/ 不选、alias 选 @/*
 pnpm create next-app@latest my-blog
 # 全部按推荐：TypeScript ✅ ESLint ✅ Tailwind ✅ App Router ✅ src/ ❌ alias @/* ✅
 cd my-blog
@@ -114,7 +115,10 @@ app/
 ```
 
 ```tsx
+// 下面这段：动态路由页面的标准写法——params 是 Promise，必须 await 后才能取到动态段
 // app/blog/[slug]/page.tsx
+// Next 15 起动态段的 params 是 Promise（Next 16 起同步访问被彻底移除），组件必须 await 后才能用。
+// 这个"必须异步"的约定是 Next 16 最容易踩的坑，背下来
 type Props = { params: Promise<{ slug: string }> }   // Next 15 起 params 是 Promise，Next 16 起必须 await
 export default async function Page({ params }: Props) {
   const { slug } = await params
@@ -130,7 +134,10 @@ export default async function Page({ params }: Props) {
 要用 `useState` / `useEffect` / 浏览器 API，必须在文件**第一行**写：
 
 ```tsx
+// 下面这段：客户端组件边界——"use client" 必须写在文件第一行，声明整棵子树都进 bundle
 "use client"
+// 这就是"客户端组件边界"：文件第一行的这行指令声明"本文件及其导入的子组件都要发到浏览器跑"。
+// 没有这行 = 默认 Server Component：服务端渲染、不进 bundle、能直连数据库
 ```
 
 | 能力 | Server Component | Client Component |
@@ -145,7 +152,10 @@ export default async function Page({ params }: Props) {
 `"use client"` 是**边界**：边界以内的子组件全部变 client。
 
 ```tsx
+// 下面这段：RSC 与 Client Component 的对照——服务端直接查库，交互部分做成客户端"岛屿"
 // app/page.tsx —— Server Component
+// 服务端组件可以直接 await 数据源：这里同步查数据库（得益于 RSC，无需接口中转），
+// 组件本身和它的 JS 都不会发给浏览器——这就是 RSC 省 bundle 体积的来源
 import Counter from './Counter'
 import { db } from '@/lib/db'
 export default async function Home() {
@@ -153,12 +163,16 @@ export default async function Home() {
   return (
     <main>
       <h1>共 {posts.length} 篇</h1>
+      // Server Component 里可以"嵌" Client Component：交互部分做成岛屿放进来，
+      // 只有这个岛屿的代码会发给浏览器，其余仍是服务端直出
       <Counter />                              {/* 把交互"岛屿"嵌进来 */}
     </main>
   )
 }
 
 // app/Counter.tsx —— Client Component
+// "use client" 放在文件第一行：从这一行开始，本文件及其子树都是客户端组件，
+// 才能用 useState、事件监听这些浏览器能力
 "use client"
 import { useState } from 'react'
 export default function Counter() {
@@ -178,6 +192,8 @@ Next 给原生 `fetch` 加了**缓存语义**：
 > 想要缓存必须**显式声明**（route 本身是纯静态、没用动态 API 时，仍会在构建期预渲染）。
 
 ```tsx
+// 下面这段：fetch 的四种缓存语义——默认不缓存，其余三种都要显式声明
+// 四种缓存语义各对应一种业务诉求，记住"默认不缓存"是 Next 15+ 的基准行为
 // 1. 动态取数（Next 15+ 的默认行为）：每次请求都重取
 const res = await fetch(url)                       // 等价 cache: 'no-store'
 
@@ -185,16 +201,21 @@ const res = await fetch(url)                       // 等价 cache: 'no-store'
 const res = await fetch('https://api.example.com/posts', { cache: 'force-cache' })
 
 // 3. ISR：60 秒后重新生成
+// 构建后按时间戳重新验证，适合半动态内容
 const res = await fetch(url, { next: { revalidate: 60 } })
 
 // 4. 带 tag，便于按标签精确刷新
+// 配合 revalidateTag 手动失效
 const res = await fetch(url, { next: { tags: ['posts'] } })
 ```
 
 ### `generateStaticParams` —— 给动态路由预生成静态页
 
 ```tsx
+// 下面这段：给动态路由预生成静态页——构建时跑一次，把所有 slug 变成 SSG 页面
 // app/blog/[slug]/page.tsx
+// generateStaticParams 是"预生成"的入口：构建时执行，返回所有可能的参数组合，
+// Next 会为每组 slug 预先生成静态页面——动态路由也能拥有 SSG 的零成本访问
 export async function generateStaticParams() {
   const posts = await getAllPosts()
   return posts.map(p => ({ slug: p.slug }))   // 构建时生成所有 /blog/xxx
@@ -206,7 +227,10 @@ export async function generateStaticParams() {
 ## 六、Metadata API（SEO 一行搞定）
 
 ```tsx
+// 下面这段：Metadata API——动态生成 title/description/OG 卡片，不用手写 <head>
 // app/blog/[slug]/page.tsx
+// generateMetadata 单独负责 SEO：构建/请求时动态生成 <title>、description、OG 卡片，
+// 比手写 <head> 更符合 App Router 的约定，且数据同样可以直接查库
 import type { Metadata } from 'next'
 export async function generateMetadata({ params }): Promise<Metadata> {
   const { slug } = await params
@@ -226,20 +250,28 @@ export async function generateMetadata({ params }): Promise<Metadata> {
 **直接在组件里写一个标了 `"use server"` 的函数，前端可以当事件处理器调它**——Next 自动帮你做"前端 → API → 后端"那一段。
 
 ```tsx
+// 下面这段：Server Action——标了 "use server" 的函数可以直接当表单 action 用
 // app/blog/[slug]/Comment.tsx
+// Server Action：标了 "use server" 的函数可以同时被 Server Component 和 Client Component 调用，
+// Next 自动把它编译成安全的端点并完成"前端 → 服务端"的接线，开发者不用写接口、不用写 fetch
 import { comment } from '@/lib/db'                    // §十三 实战实现的 better-sqlite3 封装
 import { revalidatePath } from 'next/cache'
 
 async function addComment(formData: FormData) {
   "use server"                                         // ← 关键
   const text = formData.get('text') as string
+  // 在服务端函数里直接操作数据库（这里是同步 SQLite，所以不用 await）
   comment.create({ slug: formData.get('slug') as string, text })   // 同步库，不用 await
+  // 数据变了要主动通知缓存系统：让这条路径的缓存失效，页面下次渲染读到新数据
   revalidatePath(`/blog/${formData.get('slug')}`)      // 失效缓存，页面立刻更新
 }
 
+// 客户端组件（有事件、有表单）：form 的 action 直接指向 Server Action，
+// 提交时浏览器调用框架生成的端点，action 里的 FormData 自动收集
 export default function CommentForm({ slug }: { slug: string }) {
   return (
     <form action={addComment}>
+      // 隐藏字段把 slug 传给 action（action 拿不到组件的 prop，只能靠表单数据传参）
       <input type="hidden" name="slug" value={slug} />
       <textarea name="text" required />
       <button>提交</button>
@@ -257,13 +289,17 @@ export default function CommentForm({ slug }: { slug: string }) {
 慢的部分**先返回骨架，数据好了再"流"过来**：
 
 ```tsx
+// 下面这段：流式渲染——快的部分先发，慢的包在 Suspense 里等数据再流上来
 // app/page.tsx
+// 流式渲染：Server Component 返回时先把 Header 等快的部分发出去，
+// 被 Suspense 包裹的慢部分（例如 await 数据库）等就绪后再流式追加，互不阻塞
 import { Suspense } from 'react'
 export default function Home() {
   return (
     <>
       <Header />
       <Suspense fallback={<Skeleton />}>
+        // 慢数据放在 Suspense 里：加载期间只渲染 fallback 骨架，数据好了再替换成真实内容
         <SlowPostList />            {/* 这里 await db.query() 也不会卡住 Header */}
       </Suspense>
     </>
@@ -289,17 +325,22 @@ export default function Home() {
 > 另外 **proxy 只能用 Node.js runtime**（不再支持 Edge runtime）。
 
 ```ts
+// 下面这段：Next 16 的 proxy.ts（旧的 middleware.ts）——每个请求进来先过一遍门卫
 // proxy.ts（Next 16 新名字；Next 15 及以前叫 middleware.ts）
+// 每个请求进入应用前先过 proxy：在这里做重定向/鉴权/改写请求头，是"全局门卫"
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
+// req.nextUrl 是可以改写的副本，req.url 是原始地址——改 nextUrl 再返回才会生效
 export function proxy(req: NextRequest) {
   const token = req.cookies.get('token')?.value
+  // 访问 /admin 且未带登录 token：直接重定向到登录页，页面内容根本不会被渲染
   if (req.nextUrl.pathname.startsWith('/admin') && !token) {
     return NextResponse.redirect(new URL('/login', req.url))
   }
 }
 
+// matcher 限定 proxy 只作用于 /admin/ 开头的路径：不匹配的请求不经过门卫，省性能
 export const config = { matcher: ['/admin/:path*'] }
 ```
 
@@ -324,13 +365,16 @@ Next 16 是一次带强制升级的大版本。官方要求：**Node.js 20.9+ / 
 ### 异步 Request API（最容易踩的坑）
 
 ```tsx
+// 下面这段：Next 16 异步 Request API 的正反例——params 必须 await，同步访问直接报错
 // ❌ Next 16 直接报错：同步访问被移除
+// params 不再是普通对象而是 Promise，不 await 就拿不到里面的值
 export default function Page({ params }: { params: { slug: string } }) {
   const { slug } = params
   return <h1>{slug}</h1>
 }
 
 // ✅ 必须 await
+// params 先解包，cookies()/headers() 等请求级 API 同样要 await——它们返回 Promise
 export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
   const cookieStore = await cookies()          // cookies() / headers() / draftMode() 同样要 await
@@ -343,16 +387,21 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
 ### 缓存 API
 
 ```ts
+// 下面这段：Next 16 缓存 API 的新旧对照——revalidateTag 必须带 profile 参数
 // ❌ Next 16 弃用单参数形式
+// 缓存按"profile"分区，不指定分区的旧写法不再支持
 revalidateTag('posts')
 
 // ✅ 新签名：第二个参数是缓存 profile
+// 决定该 tag 的失效范围与重建策略
 revalidateTag('posts', 'max')
 
 // read-your-writes：更新后立刻读到新数据
+// 不等缓存刷新，写后即读场景必备
 updateTag('posts')
 
 // 手动刷新
+// 开发/运维场景的强刷手段
 refresh()
 ```
 
@@ -387,6 +436,7 @@ refresh()
 
 **关键依赖**：
 ```bash
+# 下面这段：实战项目的四个依赖——解析 md（gray-matter/remark）和本地 SQLite
 pnpm add gray-matter remark remark-html better-sqlite3
 ```
 
@@ -402,6 +452,9 @@ app/blog/[slug]/page.tsx → 详情 + Comment 组件
 `lib/posts.ts` 关键代码：
 
 ```ts
+// 下面这段：lib/posts.ts——读 content/posts/*.md，拆出 frontmatter 和正文
+// lib/posts.ts 关键代码：读取 content/posts/*.md，拆出 frontmatter 元数据和正文
+// 注意：这是服务端模块（只用 node:fs），只能在 Server Component / Server Action 里调用
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import matter from 'gray-matter'
@@ -409,14 +462,18 @@ import { remark } from 'remark'
 import html from 'remark-html'
 
 const DIR = path.join(process.cwd(), 'content/posts')
+// 列出目录下所有 md 文件，逐个读取并拆分：matter 返回 { data: frontmatter, content: 正文 }
 export async function getAllPosts() {
   const files = await fs.readdir(DIR)
   return Promise.all(files.map(async f => {
     const raw = await fs.readFile(path.join(DIR, f), 'utf8')
     const { data, content } = matter(raw)
+    // 文件名去掉 .md 后缀当 slug，frontmatter 展开成 title/date 等字段
     return { slug: f.replace(/\.md$/, ''), ...data, content } as any
   }))
 }
+// 渲染管线：remark 是 Markdown 解析器，remark-html 插件把 Markdown 转成 HTML 字符串，
+// 组件里再用 dangerouslySetInnerHTML 注入（内容源自自己的 md 文件，可接受）
 export async function renderMd(md: string) {
   return (await remark().use(html).process(md)).toString()
 }
@@ -425,9 +482,14 @@ export async function renderMd(md: string) {
 `lib/db.ts`（§七 Server Action 用的就是它）：
 
 ```ts
+// 下面这段：lib/db.ts——better-sqlite3 单例封装，Server Action 只调 create / list 两个方法
+// lib/db.ts（§七 Server Action 用的就是它）
+// better-sqlite3 是同步 SQLite 驱动：服务端直接操作本地文件数据库，无需起后端服务
+// 模块级单例：整个服务进程共享同一个连接，避免重复建库
 import Database from 'better-sqlite3'
 
 const db = new Database('blog.db')
+// 建表 DDL 放在模块加载时执行：create table if not exists 保证重复启动不报错
 db.exec(`create table if not exists comments (
   id integer primary key autoincrement,
   slug text not null,
@@ -435,6 +497,7 @@ db.exec(`create table if not exists comments (
   created text default (datetime('now'))
 )`)
 
+// 把 SQL 操作封装成对象：create 写入、list 按 slug 查询，Server Action 只调这两个方法
 export const comment = {
   create: ({ slug, text }: { slug: string; text: string }) =>
     db.prepare('insert into comments (slug, text) values (?, ?)').run(slug, text),
@@ -447,14 +510,19 @@ export const comment = {
 **列表页 / 详情页（T5 的最后一公里，照抄即可跑）**：
 
 ```tsx
+// 下面这段：博客列表页——纯静态内容，构建时一次性渲染成 HTML
 // app/page.tsx —— 列表（SSG）
+// 列表页是纯静态内容：构建时一次性取数渲染成 HTML，之后访问零成本，
+// 这就是 SSG 对博客/文档类站点的意义
 import Link from 'next/link'
 import { getAllPosts } from '@/lib/posts'
 
 export default async function Home() {
+  // Server Component 里直接 await 数据层，无需任何接口
   const posts = await getAllPosts()
   return (
     <ul>
+      // next/link 是 Next 的导航组件：点击不刷新整页，只做客户端跳转（和 05 篇的 Link 同理）
       {posts.map(p => (
         <li key={p.slug}><Link href={`/blog/${p.slug}`}>{p.title}</Link></li>
       ))}
@@ -464,27 +532,34 @@ export default async function Home() {
 ```
 
 ```tsx
+// 下面这段：文章详情页——SSG + ISR 60s，服务端直接渲染 Markdown 和评论列表
 // app/blog/[slug]/page.tsx —— 详情（SSG + ISR 60s）+ 评论
 import { notFound } from 'next/navigation'
 import { getAllPosts, renderMd } from '@/lib/posts'
 import { comment } from '@/lib/db'
 import CommentForm from './Comment'
 
+// 预生成所有文章的静态页（配合上面的列表页，访问任意 /blog/xxx 都是秒开）
 export async function generateStaticParams() {
   return (await getAllPosts()).map(p => ({ slug: p.slug }))
 }
+// ISR：页面缓存 60 秒，过期后下一次访问重新生成——内容更新不用重新部署
 export const revalidate = 60
 
 export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
   const post = (await getAllPosts()).find(p => p.slug === slug)
+  // 文章不存在时触发 Next 的 404 流程（渲染 not-found.tsx），而不是渲染空页面
   if (!post) notFound()
   return (
     <article>
       <h1>{post.title}</h1>
+      {/* md 已转成 HTML 字符串，这里直接注入 DOM（危险API，仅用于自己生成的内容） */}
       <div dangerouslySetInnerHTML={{ __html: await renderMd(post.content) }} />
       <hr />
+      {/* 服务端直接查库渲染评论列表：读评论不经过任何客户端 JS */}
       {comment.list(slug).map(c => <p key={c.id}>💬 {c.text}</p>)}
+      // 评论框是客户端组件（有表单交互），内嵌在服务端渲染的页面里
       <CommentForm slug={slug} />
     </article>
   )

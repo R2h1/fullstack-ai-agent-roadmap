@@ -72,6 +72,7 @@ updated: 2026-11-25
 ## 3. 用 `dis` 看字节码：理解从这里开始 🔍
 
 ```python
+# 下面这段：用 dis 反汇编一个函数 —— 看清每行源码编译成了哪几条字节码
 import dis
 
 def add(a, b):
@@ -105,6 +106,7 @@ dis.dis(add)
 看下面三段代码的字节码，比较谁更快：
 
 ```python
+# 下面这段：列表推导 vs for 循环 —— 对比两者的字节码就能看出快慢的原因
 def f1():
     return [x*2 for x in range(10)]
 
@@ -119,6 +121,7 @@ def f2():
 <summary>👀 参考答案</summary>
 
 ```python
+# 下面这段：把 f1 / f2 分别反汇编 —— 对比 LIST_APPEND 和 LOAD_METHOD + CALL
 import dis
 dis.dis(f1)
 dis.dis(f2)
@@ -132,6 +135,7 @@ f1 用 `LIST_APPEND`（专门优化的字节码），f2 用 `LOAD_METHOD` + `CAL
 ## 4. 下载源码 + 目录速览 🗺️
 
 ```bash
+# 下面这段：克隆 CPython 源码 —— --depth 1 只要最新一次提交，省时间和空间
 git clone --depth 1 https://github.com/python/cpython.git
 cd cpython
 ```
@@ -155,6 +159,9 @@ cd cpython
 `Include/cpython/listobject.h`：
 
 ```c
+// 下面这段：list 在 C 里的内存布局 —— 三个字段各管一件事：
+// 头部记录引用计数与类型，ob_item 指向真正的元素指针数组，allocated 记录数组容量。
+// 看懂这个结构，后面「list 为什么这样扩容、为什么越占内存」的结论都从这里推出。
 typedef struct {
     PyObject_VAR_HEAD          // 引用计数 + 类型指针 + 长度
     PyObject **ob_item;        // 实际元素指针数组（一组指向 PyObject 的指针）
@@ -186,12 +193,17 @@ PyListObject
 `Objects/listobject.c` 的 `list_resize`：
 
 ```c
+// 下面这段：list 扩容的核心公式 —— 在所需大小上加 1/8 的余量和固定值 6，
+// 再向下对齐到 4 的倍数。这就是「每次扩容约 1.125 倍」的出处，
+// 也是本周博客要讲透的那句话。
 new_allocated = ((size_t)newsize + (newsize >> 3) + 6) & ~(size_t)3;
 ```
 
 翻译成 Python：
 
 ```python
+# 与上面 C 公式逐项对应：>> 3 就是整除 8，~3 就是「抹掉低 2 位」= 向下对齐到 4 的倍数，
+# 对齐让每次分配的大小保持规整，没有零头。
 new_allocated = (newsize + newsize // 8 + 6) & ~3      # ~3 = 对齐到 4 的倍数
 ```
 
@@ -212,6 +224,8 @@ new_allocated = (newsize + newsize // 8 + 6) & ~3      # ~3 = 对齐到 4 的倍
 ### 实际测试
 
 ```python
+# 下面这段：实测扩容行为 —— 用 sys.getsizeof 观察 list 的内存占用，
+# 只在占用变化时打印，输出正好对应上面表格里「扩容后空间」的每一步。
 import sys
 lst = []
 prev = sys.getsizeof(lst)
@@ -243,6 +257,8 @@ CPython 用**伪随机探测**（`perturb` 变量），让冲突分布更均匀�
 Python 3.7+ dict 默认有序。秘密在于**两层结构**：
 
 ```c
+// 下面这段：dict 的双层结构 —— 索引层负责「快速查到 key」，entries 层按插入顺序存放数据。
+// 两层各司其职，是 dict「查找快」和「插入保序」能同时成立的关键。
 struct _dictkeysobject {
     Py_ssize_t dk_size;            // 哈希索引表
     Py_ssize_t dk_indices[];       // 紧凑索引：[0, 1, 2, ...]
@@ -259,6 +275,7 @@ struct _dictkeysobject {
 ### 性能关键：hash 函数
 
 ```python
+# 下面这段：验证哪些对象可哈希 —— 可变对象哈希值会随内容变，不能当 key
 print(hash("abc"))                # 整数
 print(hash((1, 2, 3)))             # tuple 可哈希
 # print(hash([1, 2]))              # 报错：list 不可哈希
@@ -270,6 +287,7 @@ print(hash((1, 2, 3)))             # tuple 可哈希
 解释为什么这段代码会出 bug：
 
 ```python
+# 下面这段：key 内容变了哈希就变了 —— dict 里存的还是当年那个「快照」
 key = [1, 2, 3]
 d = {tuple(key): "v"}
 key.append(4)
@@ -289,6 +307,9 @@ print(d.get(tuple(key)))   # None
 `Python/ceval.c` 有 5000+ 行，核心是一个巨型 switch：
 
 ```c
+// 下面这段：ceval.c 执行循环的简化版 —— 一条字节码对应 switch 里的一个 case：
+// 取指令（NEXTOP）→ 在操作数栈上执行（PUSH/POP）→ DISPATCH 回到循环开头取下一条。
+// 整个 Python 程序的运行，就是这个「取指-执行」循环周而复始。
 // 简化版
 for (;;) {
     opcode = NEXTOP();
@@ -321,6 +342,9 @@ for (;;) {
 `Python/ceval_gil.c`：
 
 ```c
+// 下面这段：GIL 的获取过程 —— 先锁互斥量，再检查锁是否已被别人持有：
+// 被持有就「自旋 + 条件变量等待」，空出来后抢到锁并置位 locked。
+// 这个等待发生在「线程要跑 Python 代码之前」，所以同一时刻只有一个线程在执行字节码。
 static int
 take_gil(PyThreadState *tstate)
 {
@@ -348,6 +372,8 @@ take_gil(PyThreadState *tstate)
 每个 PyObject 都有 `ob_refcnt` 字段：
 
 ```c
+// 下面这段：所有 Python 对象的公共头部 —— 每个对象都有引用计数和类型指针：
+// 引用计数负责「及时回收内存」，类型指针负责「知道它是什么类型、能做什么」。
 typedef struct _object {
     Py_ssize_t ob_refcnt;          // 引用计数
     PyTypeObject *ob_type;
@@ -355,6 +381,8 @@ typedef struct _object {
 ```
 
 ```python
+# 下面这段：实测引用计数 —— 赋值让计数 +1、del 让计数 -1，归零那一刻对象才真正释放。
+# 注意 getrefcount 自己传参也会占一个引用，所以看到的数字比「实际持有数」多 1。
 import sys
 a = []
 print(sys.getrefcount(a))    # 2（a 自己 + getrefcount 临时引用）
@@ -369,6 +397,7 @@ print(sys.getrefcount(a))    # 2
 ### 分代 GC（处理循环引用）
 
 ```python
+# 下面这段：循环引用让引用计数失效 —— 只能靠分代 GC 兜底回收
 a = []; b = []
 a.append(b); b.append(a)     # a 和 b 互相引用，refcnt 永远 ≥ 1
 del a, b                     # refcnt 降不到 0，永远不释放？
@@ -377,6 +406,7 @@ del a, b                     # refcnt 降不到 0，永远不释放？
 GC 模块定期扫描，找到这种**循环垃圾**回收掉。分**三代**（gen 0/1/2），新对象在 gen 0，活下来的升 gen。
 
 ```python
+# 下面这段：查看分代 GC 的计数 —— get_count 返回三个代的当前对象数
 import gc
 print(gc.get_count())        # (gen0_count, gen1, gen2)
 gc.collect()                  # 手动触发
@@ -391,11 +421,14 @@ gc.collect()                  # 手动触发
 **`Modules/itertoolsmodule.c`** —— 第 06 篇手写过的 `chain`/`islice` 的本尊。先看 Python 侧再对源码：
 
 ```bash
+# 下面这段：验证 itertools.chain 其实是 C 定义的 type，不是 Python 函数
 python -c "import itertools; print(itertools.chain)"
 # <class 'itertools.chain'>  ← 不是函数，是 C 里定义的 type！
 ```
 
 ```c
+// 下面这段：itertools.chain 的 C 实现骨架 —— 对象只存「正在吐值的迭代器」和
+// 「还没轮到的迭代器」，没有 Python 栈帧开销，next 一次就是一次函数指针调用。
 // 极度简化：chain 对象就两个字段——当前迭代器 + 后续迭代器元组
 typedef struct {
     PyObject_HEAD
@@ -412,12 +445,15 @@ typedef struct {
 **`Modules/_asynciomodule.c`** —— 第 07 篇 `asyncio.Task`/`Future` 的状态机本体。验证给你看：
 
 ```bash
+# 下面这段：确认 asyncio.Task 的默认实现是 C 版 —— 两条命令任选一条跑通即可
 python -c "import asyncio, asyncio._asyncio_cimpl" 2>/dev/null || \
 python -c "import asyncio.tasks; print(asyncio.tasks._PyTask)"
 # <class 'asyncio.tasks._PyTask'>  ← 纯 Python 参照版；C 版是 Task 的默认实现
 ```
 
 ```c
+// 下面这段：asyncio.Task 的 C 结构 —— 状态字段就是第 07 篇讲的事件循环状态机，
+// 读源码时把字段和那幅状态图对照，C 代码瞬间变得好懂。
 // Task 的核心字段（简化）—— 眼熟吗？就是第 07 篇事件循环课的图：
 typedef struct {
     PyObject_HEAD

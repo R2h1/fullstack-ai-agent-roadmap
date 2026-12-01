@@ -67,6 +67,7 @@ HTML 给你"毛坯房"，CSS 是装修队。
 ### 2.1 基础选择器
 
 ```css
+/* 下面这段：五种基础选择器——标签、类、ID、属性、通用，区别只在"怎么找到元素" */
 /* 标签 */         h1     { color: red; }
 /* 类 */           .box   { color: red; }
 /* ID */           #app   { color: red; }   /* 一页只用一次 */
@@ -77,6 +78,7 @@ HTML 给你"毛坯房"，CSS 是装修队。
 ### 2.2 组合选择器
 
 ```css
+/* 下面这段：四种组合选择器——后代、直接子元素、相邻兄弟、通用兄弟，决定"谁会被选中" */
 .parent .child     /* 后代（任意层级） */
 .parent > .child   /* 直接子元素 */
 h1 + p             /* h1 后紧跟的 p（兄弟） */
@@ -86,6 +88,7 @@ h1 ~ p             /* h1 之后的所有 p */
 ### 2.3 伪类（状态）
 
 ```css
+/* 下面这段：常见状态伪类——悬停、聚焦、按下、勾选、禁用，让样式跟着交互状态走 */
 a:hover            /* 鼠标悬停 */
 input:focus        /* 输入框聚焦 */
 button:active      /* 按下瞬间 */
@@ -99,6 +102,7 @@ input:disabled
 ### 2.4 伪元素（虚构内容）
 
 ```css
+/* 下面这段：伪元素——浏览器凭空造出来的元素，用来渲染段首字母、装饰箭头等 */
 p::first-letter { font-size: 2em; }     /* 段首字母 */
 p::first-line   { font-weight: bold; }  /* 段首行 */
 .btn::before    { content: "▶ "; }      /* 在元素前插入内容 */
@@ -135,6 +139,7 @@ li:not(.active) { color: gray; }
 | `!important` | 直接核武器（避免使用） |
 
 ```css
+/* 同一元素被两条规则命中时打擂台：先比优先级，数字大的赢，与书写顺序无关 */
 .btn { color: red; }       /* 0,0,1,0 */
 button.btn { color: blue; } /* 0,0,1,1 ← 赢 */
 ```
@@ -152,6 +157,7 @@ button.btn { color: blue; } /* 0,0,1,1 ← 赢 */
 ### 3.1 颜色表示法
 
 ```css
+/* 下面这段：颜色的几种写法——关键字、十六进制、缩写、RGB/RGBA、HSL、现代 oklch */
 color: red;                  /* 关键字 */
 color: #ff0000;              /* 十六进制 */
 color: #f00;                 /* 缩写 */
@@ -181,6 +187,7 @@ color: oklch(0.7 0.2 30);    /* 现代颜色（感知均匀） */
 | `ch`        | 一个 "0" 字符宽         | 文章宽度（约 65ch 最佳阅读） |
 
 ```css
+/* 下面这段：四种长度单位——px 绝对、em 相对父级、rem 相对根、ch 按字符宽度 */
 html { font-size: 16px; }
 .title { font-size: 2rem; }   /* = 32px */
 .body  { max-width: 65ch; }    /* ~65 个字符宽 */
@@ -205,6 +212,7 @@ html { font-size: 16px; }
 ```
 
 ```css
+/* 盒子由内到外四层：content 内容 → padding 内边距 → border 边框 → margin 外边距（推开相邻元素） */
 .box {
   width: 200px;
   padding: 20px;     /* 内边距 */
@@ -220,6 +228,7 @@ html { font-size: 16px; }
 **全局修复（每个项目第一行）**：
 
 ```css
+/* 全局重置：每个新项目第一行就写它——宽高算得准（border-box），并清掉浏览器自带的默认间距 */
 * {
   box-sizing: border-box;
   margin: 0;
@@ -242,6 +251,7 @@ html { font-size: 16px; }
 | `flex` / `grid` | 现代布局 | 见下文 |
 
 ```css
+/* 下面这段：两处 display 修正——改写 inline 元素的换行行为，顺便去掉图片底部的空隙 */
 span { display: block; }   /* 让 span 像 div 一样独占行 */
 img  { display: block; }   /* 去除图片底部莫名空隙 */
 ```
@@ -272,6 +282,7 @@ absolute: 脱离文档流
 ```
 
 ```css
+/* 两种高频定位：modal 固定在视口正中；sticky-header 平时正常滚动，滚到阈值后吸附在顶部 */
 .modal {
   position: fixed;
   top: 50%;
@@ -306,6 +317,7 @@ z-index: 1   ← 底层（header）
 ### 7.1 容器属性
 
 ```css
+/* Flex 容器属性：全部写在父元素上，决定子元素整体怎么排 */
 .container {
   display: flex;
   flex-direction: row;       /* row(默认) | column | row-reverse */
@@ -340,6 +352,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 7.4 项目属性
 
 ```css
+/* Flex 项目属性：写在子元素自己身上，控制它在剩余空间里怎么伸缩 */
 .item {
   flex-grow: 1;     /* 剩余空间分配比例（0=不分） */
   flex-shrink: 1;   /* 空间不够时收缩比例 */
@@ -353,6 +366,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 7.5 万能居中（一行解决）
 
 ```css
+/* 万能居中公式：父元素开 flex + 两条对齐属性 + 给足高度，子元素自动正中 */
 .center {
   display: flex;
   justify-content: center;
@@ -366,6 +380,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 让 logo 在左，菜单在右，所有项垂直居中。
 
 ```html
+<!-- 下面这段：导航栏的 HTML 骨架——只写结构，样式交给后面的 flex 答案 -->
 <nav class="nav">
   <div class="logo">MySite</div>
   <ul class="menu">
@@ -378,12 +393,14 @@ stretch (默认):       flex-start:        center:         flex-end:
 <summary>点击查看答案</summary>
 
 ```css
+/* 导航栏答案：父元素用 space-between 把两端顶开；菜单自己再开 flex 排横向 */
 .nav {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 16px 24px;
 }
+/* 去掉列表前的圆点，并让菜单项等距排列 */
 .menu {
   display: flex;
   gap: 24px;
@@ -402,6 +419,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 8.1 基础
 
 ```css
+/* Grid 容器：grid-template-columns 定义列轨道，数字是固定宽，1fr 是"分一份剩余空间" */
 .grid {
   display: grid;
   grid-template-columns: 200px 1fr 100px;   /* 三列：固定/弹性/固定 */
@@ -425,6 +443,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 8.2 区域命名（最直观）
 
 ```css
+/* 区域命名法：用字符串把整张"网格地图"画出来，每个名字占一格，子元素按名字入座 */
 .layout {
   display: grid;
   grid-template-columns: 200px 1fr;
@@ -434,6 +453,7 @@ stretch (默认):       flex-start:        center:         flex-end:
     "side   main"
     "footer footer";
 }
+/* 把对应类的元素放进同名区域 */
 .header { grid-area: header; }
 .side   { grid-area: side; }
 .main   { grid-area: main; }
@@ -445,6 +465,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 8.3 自适应卡片网格（神技）
 
 ```css
+/* 自适应卡片网格：minmax 限定每列"最小 240px、最大 1fr"，auto-fit 让容器能塞几列就放几列 */
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -464,6 +485,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 8.4 项目跨多格
 
 ```css
+/* 让某个项目跨多格：1 / 3 表示从第 1 列线到第 3 列线（占前两列） */
 .featured {
   grid-column: 1 / 3;       /* 占 1-3 列 */
   grid-row: span 2;          /* 跨 2 行 */
@@ -473,6 +495,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 8.5 place-items 速写
 
 ```css
+/* Grid 版万能居中：place-items 一个属性同时搞定主轴 + 交叉轴 */
 .center {
   display: grid;
   place-items: center;     /* 一句话居中 */
@@ -489,15 +512,18 @@ stretch (默认):       flex-start:        center:         flex-end:
 **先写小屏，再用 min-width 加桌面样式**：
 
 ```css
+/* 移动优先写法：先写小屏（默认），再用 min-width 逐级给大屏加样式，规则自动按视口宽度生效 */
 /* 默认：移动端 */
 .container { padding: 16px; }
 
 /* 平板及以上 */
+/* 视口 ≥ 768px 时这条规则才生效，覆盖上面的 padding */
 @media (min-width: 768px) {
   .container { padding: 32px; }
 }
 
 /* 桌面 */
+/* 视口 ≥ 1024px 再加更宽的内边距，并用 max-width + margin:auto 让容器水平居中 */
 @media (min-width: 1024px) {
   .container { padding: 48px; max-width: 1200px; margin: 0 auto; }
 }
@@ -519,15 +545,19 @@ stretch (默认):       flex-start:        center:         flex-end:
 ### 10.1 复刻 GitHub 主页（简化版）
 
 ```html
+<!-- 本周大实战：一个完整页面骨架——顶部导航（flex）+ 首屏 Hero + 卡片网格（grid），三种布局一次用全 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <title>GitHub Clone</title>
 <style>
+  /* 全局重置：项目第一行固定写法，清掉默认间距、宽高按 border-box 算 */
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* 页面基调：系统字体栈 + 深色文字 */
   body { font-family: -apple-system, sans-serif; color: #1f2328; }
 
+  /* 顶栏：flex 横向布局，space-between 把 Logo 和导航挤到左右两端 */
   .header {
     display: flex;
     justify-content: space-between;
@@ -536,6 +566,7 @@ stretch (默认):       flex-start:        center:         flex-end:
     background: #24292f;
     color: white;
   }
+  /* 导航菜单：去掉列表圆点，菜单项之间用 gap 等距 */
   .header nav ul {
     display: flex;
     gap: 16px;
@@ -543,6 +574,7 @@ stretch (默认):       flex-start:        center:         flex-end:
   }
   .header a { color: white; text-decoration: none; }
 
+  /* 首屏 Hero：文字居中 + 渐变背景；clamp 让字号随视口在 32~64px 之间平滑缩放 */
   .hero {
     text-align: center;
     padding: 80px 16px;
@@ -562,6 +594,7 @@ stretch (默认):       flex-start:        center:         flex-end:
     cursor: pointer;
   }
 
+  /* 卡片网格：auto-fit + minmax 自适应列数；外层容器限宽并居中 */
   .features {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -570,6 +603,7 @@ stretch (默认):       flex-start:        center:         flex-end:
     max-width: 1200px;
     margin: 0 auto;
   }
+  /* 单张卡片：细边框 + 圆角，无背景 */
   .card {
     padding: 24px;
     border: 1px solid #d0d7de;
@@ -580,6 +614,7 @@ stretch (默认):       flex-start:        center:         flex-end:
 </head>
 <body>
 
+<!-- 顶部导航区 -->
 <header class="header">
   <strong>GitHub</strong>
   <nav>
@@ -591,12 +626,14 @@ stretch (默认):       flex-start:        center:         flex-end:
   </nav>
 </header>
 
+<!-- 首屏大图区 -->
 <section class="hero">
   <h1>Built for developers</h1>
   <p>Where the world builds software</p>
   <button>Sign up for free</button>
 </section>
 
+<!-- 功能介绍区：三张卡片由上面的 .features 网格自动排列 -->
 <section class="features">
   <article class="card">
     <h3>Repositories</h3>

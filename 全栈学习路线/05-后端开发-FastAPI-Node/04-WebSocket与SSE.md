@@ -64,24 +64,28 @@ Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 ## 3. FastAPI WebSocket 基础
 
 ```python
+# 下面这段：最小 WebSocket echo 服务——accept 握手，循环收发，直到客户端断开
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 app = FastAPI()
 
 @app.websocket("/ws/echo")
 async def echo(ws: WebSocket):
+    # accept 之前不能发消息；握手不通过的话这里应该 close 而不是硬接
     await ws.accept()
     try:
         while True:
             text = await ws.receive_text()
             await ws.send_text(f"echo: {text}")
     except WebSocketDisconnect:
+        # 客户端断开是正常事件，不是错误，记一笔就行
         print("bye")
 ```
 
 浏览器测：
 
 ```js
+// 浏览器侧最简单的 WS 客户端：连上后发一条，收到的都打印到控制台
 const ws = new WebSocket("ws://localhost:8000/ws/echo");
 ws.onmessage = e => console.log(e.data);
 ws.onopen = () => ws.send("hi");
@@ -92,29 +96,37 @@ ws.onopen = () => ws.send("hi");
 ## 4. ConnectionManager：管理多客户端
 
 ```python
+# 下面这段：ConnectionManager——按房间管理连接集合，支持加入、离开、广播
 from collections import defaultdict
 from fastapi import WebSocket
 
 class ConnectionManager:
     def __init__(self):
+        # 房间名 → 该房间所有连接；defaultdict 让没见过的房间自动建空集合
         self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
 
     async def join(self, room: str, ws: WebSocket):
+        # accept 放这里，保证"进了房间"的连接一定是握手成功的
         await ws.accept()
         self.rooms[room].add(ws)
 
     def leave(self, room: str, ws: WebSocket):
+        # discard 不报错：连接可能已经被别处移出过，重复移除要安全
         self.rooms[room].discard(ws)
+        # 房间空了就把 key 删掉，不然 rooms 会一直涨（内存泄漏）
         if not self.rooms[room]:
             del self.rooms[room]
 
     async def broadcast(self, room: str, message: dict, exclude: WebSocket | None = None):
+        # 先收齐死连接再统一清理：直接边遍历边删会改坏正在迭代的集合
         dead = []
         for ws in self.rooms.get(room, set()):
+            # exclude 用来避免把消息回发给发送者
             if ws is exclude: continue
             try:
                 await ws.send_json(message)
             except Exception:
+                # 某个连接写失败（已断开）不能中断整个广播
                 dead.append(ws)
         for ws in dead:
             self.leave(room, ws)
@@ -130,12 +142,15 @@ WebSocket 没法用普通 `Authorization` 头（浏览器原生 API 不让设）
 - 连上后第一条消息发 token 鉴权
 
 ```python
+# 下面这段：WS 鉴权 + 房间聊天——先验 token，再 join，然后循环广播消息
 from fastapi import Query, status
 
 async def ws_user(ws: WebSocket, token: str = Query(...)):
+    # Query(...) 表示必填：没传 token 会在握手阶段就报错，而不是等到第一条消息
     try:
         uid = parse_token(token)
     except Exception:
+        # 1008 = Policy Violation，表示"策略不允许"，比 1000（正常关闭）语义更清楚
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return None
     return uid
@@ -143,14 +158,18 @@ async def ws_user(ws: WebSocket, token: str = Query(...)):
 @app.websocket("/ws/rooms/{room}")
 async def chat(ws: WebSocket, room: str, token: str = Query(...)):
     uid = await ws_user(ws, token)
+    # 鉴权没过，已经 close 了，直接结束
     if uid is None: return
     await manager.join(room, ws)
+    # 广播"某人进房"，让房间里其他人刷新在线列表
     await manager.broadcast(room, {"type": "join", "user": uid})
     try:
         while True:
             msg = await ws.receive_json()
+            # 消息体里带上 from（服务端认定的身份），别信客户端自己带的用户字段
             await manager.broadcast(room, {"type": "msg", "from": uid, "text": msg["text"]})
     except WebSocketDisconnect:
+        # 断开要手动 leave，否则 rooms 里会留下死连接
         manager.leave(room, ws)
         await manager.broadcast(room, {"type": "leave", "user": uid})
 ```
@@ -161,11 +180,14 @@ async def chat(ws: WebSocket, room: str, token: str = Query(...)):
 
 ```python
 # 服务端：定期发 ping
+# 下面这段：应用层心跳——每 20 秒给连接发一个 ping 帧，发不出去就结束循环
 import asyncio
 async def ping_loop(ws: WebSocket):
     while True:
+        # 20 秒要小于网关的 60 秒空闲超时，否则连接先被网关掐了
         await asyncio.sleep(20)
         try: await ws.send_json({"type": "ping"})
+        # 写失败说明连接已经死了，别再空转
         except: break
 ```
 
@@ -176,22 +198,27 @@ async def ping_loop(ws: WebSocket):
 部署多副本时，房间里的连接散落在不同进程。用 Redis 做"广播总线"：
 
 ```bash
+# 下面这段：装 Redis 的 Python 客户端——hiredis 是 C 加速版，延迟更低
 uv add "redis[hiredis]"
 ```
 
 ```python
+# 下面这段：用 Redis Pub/Sub 当广播总线——多进程都能收到同一条消息
 import asyncio, json
 from redis.asyncio import Redis
 
 redis = Redis.from_url("redis://localhost:6379")
 
 async def fan_out(room: str, message: dict):
+    # 频道名带 room 前缀，订阅端用 room:* 通配符一把收
     await redis.publish(f"room:{room}", json.dumps(message))
 
 async def subscribe_loop():
     pubsub = redis.pubsub()
+    # psubscribe 支持通配符，一次订阅所有房间
     await pubsub.psubscribe("room:*")
     async for msg in pubsub.listen():
+        # listen() 会混入 subscribe/unsubscribe 这类控制消息，只处理 pmessage
         if msg["type"] != "pmessage": continue
         room = msg["channel"].decode().split(":", 1)[1]
         data = json.loads(msg["data"])
@@ -207,6 +234,7 @@ async def subscribe_loop():
 @提醒、"TA 正在输入"都缺一张反向索引表。补上：
 
 ```python
+# 下面这段：ChatManager——在房间表之外补一张"用户 → 连接"反查表，支持定向推送
 class ChatManager:
     def __init__(self):
         self.rooms: dict[str, set[WebSocket]] = defaultdict(set)
@@ -215,19 +243,23 @@ class ChatManager:
     async def join(self, room: str, ws: WebSocket, uid: int):
         await ws.accept()
         self.rooms[room].add(ws)
+        # 同一 uid 可以有多个连接（手机 + 电脑），所以用 set 不用单值
         self.user_sockets[uid].add(ws)
 
     def leave(self, room: str, ws: WebSocket, uid: int):
         self.rooms[room].discard(ws)
         self.user_sockets[uid].discard(ws)
+        # 两张表都空了才删 key，防止内存里攒一堆空集合
         if not self.user_sockets[uid]:
             del self.user_sockets[uid]
 
     async def send_to_user(self, uid: int, message: dict):
+        # 先转成 list 副本：发送过程中可能要改字典，边遍历边改会 RuntimeError
         for ws in list(self.user_sockets.get(uid, ())):
             try:
                 await ws.send_json(message)
             except Exception:
+                # 某个端连不上就单独摘掉，别影响这个用户的其他端
                 self.user_sockets[uid].discard(ws)
 
 manager = ChatManager()
@@ -241,13 +273,16 @@ manager = ChatManager()
 ```python
 import time   # 上面 §7 的 redis 段没引，这里补上
 
+# 下面这段：在线状态用 Redis 有序集合做——分数存心跳时间，超时的就是掉线的
 async def presence_heartbeat(uid: int):
     while True:
+        # zadd 的分数是心跳时间戳，同一 uid 重复写会覆盖旧分数
         await redis.zadd("presence", {str(uid): time.time()})
         await asyncio.sleep(20)
 
 async def online_users() -> list[int]:
     cutoff = time.time() - 60          # 60 秒没心跳视为掉线
+    # 先把过期成员批量删掉，再取剩下的——这就是在线的定义
     await redis.zremrangebyscore("presence", 0, cutoff)
     return [int(u) for u in await redis.zrange("presence", 0, -1)]
 ```
@@ -261,6 +296,7 @@ async def online_users() -> list[int]:
 SSE = HTTP 响应永远不结束，每条事件一行 `data: ...\n\n`。浏览器原生 `EventSource` 自动重连。
 
 ```python
+# 下面这段：SSE 端点——生成器不断 yield 事件，StreamingResponse 把它们当 chunk 推给浏览器
 import time
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -272,11 +308,14 @@ router = APIRouter()   # §3 用 app.websocket 演示，本章实战统一挂 ro
 async def clock():
     async def gen():
         while True:
+            # 事件格式固定：data: <内容>\n\n（两个换行是必须的，浏览器靠它切分事件）
             yield f"data: {json.dumps({'now': time.time()})}\n\n"
             await asyncio.sleep(1)
     return StreamingResponse(
         gen(),
+        # media_type 决定浏览器用 EventSource 而不是当普通 JSON 下载
         media_type="text/event-stream",
+        # no-cache 防止代理缓存住流；X-Accel-Buffering 是给 Nginx 看的
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )   # X-Accel-Buffering: no —— Nginx 默认缓冲响应体，不加这个头 SSE 会"攒一批再吐"
 ```
@@ -293,8 +332,10 @@ data: {"text": "hello"}
 客户端：
 
 ```js
+// 浏览器侧用 EventSource 接 SSE：自动重连是它自带的，不用自己写重试
 const es = new EventSource("/sse/clock");
 es.onmessage = e => console.log(JSON.parse(e.data));
+// 有名事件（event: token）要用 addEventListener 单独监听，onmessage 收不到
 es.addEventListener("token", e => render(JSON.parse(e.data)));
 ```
 
@@ -303,10 +344,12 @@ es.addEventListener("token", e => render(JSON.parse(e.data)));
 调 Anthropic / OpenAI 的流式接口，把 token 转推到前端。下面用 Anthropic SDK 演示：
 
 ```bash
+# 下面这段：装 Anthropic 官方 SDK（异步版 AsyncAnthropic 在同一个包里）
 uv add anthropic
 ```
 
 ```python
+# 下面这段：把 Anthropic 的流式输出转成 SSE 事件推给前端——token 一个一个转发
 from pydantic import BaseModel
 from anthropic import AsyncAnthropic
 
@@ -318,13 +361,17 @@ client = AsyncAnthropic()  # 读 ANTHROPIC_API_KEY
 @router.post("/chat/stream")
 async def chat_stream(body: ChatIn):
     async def gen():
+        # async with 保证连接最终被关掉（客户端中途断开也不会泄漏）
         async with client.messages.stream(
             model="claude-sonnet-5-5",
             max_tokens=1024,
+            # 上限，防止一次生成太长把连接占住
             messages=[{"role": "user", "content": body.prompt}],
         ) as stream:
             async for text in stream.text_stream:
+                # 带 event 名，前端才能区分"正文 token"和"结束信号"
                 yield f"event: token\ndata: {json.dumps({'text': text})}\n\n"
+            # 流结束后补一条 done，把 token 用量带回去（做计费/限流要用）
             final = await stream.get_final_message()
             yield f"event: done\ndata: {json.dumps({'usage': final.usage.model_dump()})}\n\n"
     return StreamingResponse(gen(), media_type="text/event-stream")
@@ -346,6 +393,7 @@ SSE 优势常被低估：能复用 HTTP 中间件、CDN、鉴权；HTTP/2 下还
 ## 11. 文件上传 + 静态文件
 
 ```python
+# 下面这段：文件上传——校验大小、净化文件名、分块写入磁盘
 from pathlib import Path
 from uuid import uuid4
 from fastapi import UploadFile, File
@@ -354,22 +402,28 @@ UPLOAD_DIR = Path("./uploads").resolve()
 
 @router.post("/upload")
 async def upload(file: UploadFile = File(...)):
+    # 先看大小挡掉超大文件：别等写完磁盘才发现超限
     if file.size and file.size > 10 * 1024 * 1024:
         raise HTTPException(413, "too large")
     # ⚠️ filename 是用户输入：Path(...).name 剥掉目录成分，防 "../../etc/passwd" 路径穿越
     safe_name = Path(file.filename or "file").name
+    # 加随机前缀：同名文件会互相覆盖，uuid 前缀保证唯一
     dest = UPLOAD_DIR / f"{uuid4().hex}-{safe_name}"
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("wb") as f:
+        # 1MB 一块读，内存占用可控；别一次性 read() 整个文件
         while chunk := await file.read(1024 * 1024):
             f.write(chunk)
+    # 只返回相对路径，别把服务器绝对路径暴露出去
     return {"path": str(dest.relative_to(UPLOAD_DIR)), "size": file.size}
 ```
 
 静态目录：
 
 ```python
+# 下面这段：把静态目录挂到 /static 上，目录里的文件直接可访问
 from fastapi.staticfiles import StaticFiles
+# directory 指向磁盘目录；目录不存在会在启动时报错，先 mkdir 也行
 app.mount("/static", StaticFiles(directory="static"), name="static")
 ```
 
@@ -385,6 +439,7 @@ Yjs 是 CRDT 库：客户端各持一份文档状态，本地改完自动合并�
 服务器只做两件事：转发更新（update）、按需存快照（snapshot）。
 
 ```bash
+# 下面这段：建 y-websocket 服务端目录并装依赖
 mkdir yjs-server && cd yjs-server
 npm i y y-websocket            # 稳定线：Yjs v13 + y-websocket
 npm i @y/websocket-server      # 服务端（从 y-websocket 拆出来的可 fork 后端）
@@ -392,6 +447,7 @@ npm i @y/websocket-server      # 服务端（从 y-websocket 拆出来的可 for
 
 ```bash
 # 一行起内存版 server（默认 1234 端口；README 实测口径 2026-11）
+# HOST=0.0.0.0 是监听所有网卡（容器里必须），PORT 改端口；两个都是环境变量，前缀写法
 HOST=0.0.0.0 PORT=1234 npx y-websocket
 ```
 
@@ -400,18 +456,22 @@ HOST=0.0.0.0 PORT=1234 npx y-websocket
 
 ```js
 // server.mjs —— 给 server 挂持久化钩子
+// 下面这段：用 setPersistence 把文档快照存起来——存内存只是教学版，生产换 Redis/PG
 import * as Y from "yjs";
 import { setPersistence } from "@y/websocket-server/utils";
 
 const store = new Map();   // 教学用内存版；真实场景换 SQLite/Redis/PG
 setPersistence({
+  // fetch：客户端连上时调用，把已存的更新灌进这个 ydoc
   fetch: async (docName, ydoc) => {
     const saved = store.get(docName);
     if (saved) ydoc.applyUpdate(saved);
   },
+  // storeUpdate：文档有变更时调用，把最新状态存下来
   storeUpdate: async (docName, update) => {
     const ydoc = store.get(docName) ?? new Y.Doc();
     ydoc.applyUpdate(update);
+    // encodeStateAsUpdate 导出整个文档的当前状态（不是增量），可以直接持久化
     store.set(docName, Buffer.from(ydoc.encodeStateAsUpdate()));
   },
 });
@@ -423,10 +483,12 @@ setPersistence({
 前端（04 章白板 Phase 1 的画布状态）接入：
 
 ```js
+// 下面这段：前端把 04 章白板的画布状态接进 Yjs 文档
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 
 const ydoc = new Y.Doc();
+// 第三个参数是房间名——同一房间名的人共享同一份文档
 const provider = new WebsocketProvider("ws://localhost:1234", "whiteboard-room-1", ydoc);
 
 // 把笔画存进 Y.Array —— 每个 push 自动同步给房间内所有人

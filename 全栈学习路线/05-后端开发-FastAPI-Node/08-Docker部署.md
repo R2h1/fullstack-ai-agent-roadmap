@@ -35,6 +35,7 @@ updated: 2026-11-29
 ## 2. Dockerfile 全语法
 
 ```dockerfile
+# 下面这段：单阶段 Dockerfile——环境变量、系统依赖、依赖分层安装、健康检查、启动命令
 FROM python:3.13-slim AS base
 
 # 元数据
@@ -55,19 +56,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 拷贝依赖清单（先拷依赖，提高缓存命中）
 COPY pyproject.toml uv.lock ./
+# --frozen 严格按 lock 装，--no-dev 不带开发依赖
 RUN pip install uv && uv sync --frozen --no-dev
 
 # 拷代码
+# 代码放最后：改代码只会失效这一层，依赖层还能复用缓存
 COPY . .
 
 # 暴露端口（声明用，实际靠 -p 映射）
 EXPOSE 8000
 
 # 健康检查
+# --start-period 给容器 10s 启动宽限，这段时间失败不计入 retries；--retries 是连续失败几次才算不健康
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:8000/health || exit 1
 
 # 启动命令
+# 用 exec 形式的数组：信号能直接透给 uvicorn，容器停得干净，不会有僵尸进程
 CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
@@ -82,9 +87,11 @@ CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "800
 构建期 vs 运行期分离，把编译产物拷出来，丢掉编译器：
 
 ```dockerfile
+# 下面这段：多阶段构建——builder 装依赖和编译器，runtime 只留运行期需要的东西
 # ----- Stage 1: 构建 -----
 FROM python:3.13-slim AS builder
 
+# uv 默认用 hardlink，跨 stage 拷不进去，改成 copy
 ENV UV_LINK_MODE=copy
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev \
@@ -97,6 +104,7 @@ RUN uv sync --frozen --no-dev
 # ----- Stage 2: 运行 -----
 FROM python:3.13-slim AS runtime
 
+# 把 venv 的 bin 提到 PATH 最前面，直接写 uvicorn 就能命中 venv 里的版本
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 WORKDIR /app
 
@@ -104,6 +112,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libpq5 curl \
     && rm -rf /var/lib/apt/lists/*
 
+# 只把编译好的 venv 拷过来，编译器留在 builder 里
 COPY --from=builder /app/.venv /app/.venv
 COPY . .
 
@@ -118,11 +127,14 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 Node/Hono 同理：
 
 ```dockerfile
+# 下面这段：Node/Hono 的多阶段构建——builder 装依赖并打包，runtime 只带产物和 node_modules
 FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package.json pnpm-lock.yaml ./
+# corepack 启用 pnpm，--frozen-lockfile 保证 CI 装出的依赖一致
 RUN corepack enable && pnpm install --frozen-lockfile
 COPY . .
+# 把 TS 编译成 dist
 RUN pnpm build
 
 FROM node:26-alpine AS runtime
@@ -130,8 +142,10 @@ WORKDIR /app
 COPY --from=builder /app/dist ./dist
 # 只拷生产依赖：dev 依赖（vitest/drizzle-kit 等）别带进镜像
 COPY --from=builder /app/node_modules ./node_modules
+# prune 掉 devDependencies，镜像小一圈
 RUN corepack enable && pnpm prune --prod
 COPY package.json .
+# 官方镜像自带 node 用户，别用 root
 USER node
 CMD ["node", "dist/index.js"]
 ```
@@ -171,13 +185,16 @@ Docker 按指令缓存：上面没变的层复用，下面失效。**把变得�
 `compose.yml`：
 
 ```yaml
+# 下面这段：compose 编排——api / worker / db / redis / caddy 五个服务
 services:
   api:
     build: ./api
     image: conduit/api:dev
+    # 变量从 .env 读，别把密钥写进 compose 里
     env_file: ./api/.env
     ports: ["8000:8000"]
     depends_on:
+      # 等 db 健康检查通过再起 api，否则首次迁移会连不上
       db: { condition: service_healthy }
       redis: { condition: service_started }
     restart: unless-stopped
@@ -188,6 +205,7 @@ services:
 
   worker:
     build: ./api
+    # 同一个镜像，换个入口跑队列 worker
     command: arq app.tasks.WorkerSettings
     env_file: ./api/.env
     depends_on: [redis]
@@ -199,6 +217,7 @@ services:
       POSTGRES_PASSWORD: app
       POSTGRES_DB: conduit
     volumes:
+      # 数据落在命名卷，容器删了数据还在
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "app"]
@@ -213,6 +232,7 @@ services:
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
+      # 证书存这，重启容器不会重复签发
       - caddydata:/data
     depends_on: [api]
 
@@ -225,8 +245,12 @@ volumes:
 操作：
 
 ```bash
+# 下面这段：compose 常用命令——后台起服务、看日志、进数据库、停服务
+# -d 后台跑，--build 顺便重新构建镜像
 docker compose up -d --build
+# -f 持续跟随输出，Ctrl+C 只是断开看，不是停服务
 docker compose logs -f api
+# exec 进容器执行命令，psql 连上名为 conduit 的库
 docker compose exec db psql -U app conduit
 docker compose down       # 保留卷
 docker compose down -v    # 删卷（清数据）
@@ -245,6 +269,7 @@ docker compose down -v    # 删卷（清数据）
 
 ```caddy
 api.example.com {
+    # 代理到 compose 里的 api 服务
     reverse_proxy api:8000
     encode gzip zstd
     log {
@@ -258,6 +283,7 @@ example.com, www.example.com {
 
 app.example.com {
     root * /srv/app
+    # SPA 找不到文件就回 index.html，交给前端路由
     try_files {path} /index.html
     file_server
     encode gzip zstd
@@ -286,11 +312,14 @@ server {
     location / {
         proxy_pass http://api:8000;
         proxy_set_header Host $host;
+        # 应用靠这个头判断原始协议，别再跳一次 https
         proxy_set_header X-Forwarded-Proto $scheme;
         # WebSocket 必须加这两行，否则 /ws 直接 400
+        # 升级连接要用 HTTP/1.1
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
+        # 24 小时，不然长连接会被 nginx 掐断
         proxy_read_timeout 86400;
     }
 }
@@ -304,10 +333,12 @@ cron 里 `certbot renew`。对比一下就知道 Caddy 那三行香在哪。
 `.github/workflows/deploy.yml`：
 
 ```yaml
+# 下面这段：GitHub Actions 三段流水线——先跑测试，再构建推镜像，最后部署
 name: build-and-deploy
 
 on:
   push:
+    # 只在 main 上触发，PR 分支走另一个流程
     branches: [main]
 
 jobs:
@@ -318,9 +349,11 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: "3.13" }
       - run: pip install uv && uv sync
+      # 出一份 coverage.xml 给 codecov 用
       - run: uv run pytest --cov=app --cov-report=xml
 
   build-and-push:
+    # 依赖 test job：测试不过就不该有镜像
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -330,6 +363,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
+          # 内置 token 免额外配置，别把密码写死
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v7
         with:
@@ -337,8 +371,10 @@ jobs:
           push: true
           tags: |
             ghcr.io/${{ github.repository }}/api:latest
+            # 按 commit 留一份可回滚的版本
             ghcr.io/${{ github.repository }}/api:${{ github.sha }}
           cache-from: type=gha
+          # 缓存带回来，下次构建少等几分钟
           cache-to: type=gha,mode=max
 
   deploy:
@@ -349,6 +385,7 @@ jobs:
       - uses: superfly/flyctl-actions/setup-flyctl@master
       - run: flyctl deploy --remote-only
         env:
+          # 密钥走 secrets，仓库里看不到
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 ```
 
@@ -376,6 +413,7 @@ jobs:
 ## 11. 部署到 Fly.io（实战）
 
 ```bash
+# 下面这段：装 flyctl 并完成首次登录与项目初始化
 # macOS
 brew install flyctl
 # Windows（PowerShell）—— 本仓库读者常用
@@ -384,15 +422,19 @@ winget install Fly-io.flyctl
 # Linux
 curl -L https://fly.io/install.sh | sh
 
+# 浏览器里注册并授权
 flyctl auth signup
 cd api
+# --no-deploy：只生成配置不真部署，先看一眼 fly.toml 再发
 flyctl launch --no-deploy   # 生成 fly.toml
 ```
 
 `fly.toml` 关键：
 
 ```toml
+# 应用名，全局唯一
 app = "conduit-api"
+# 东京区，国内访问通常比美区稳
 primary_region = "nrt"
 
 [build]
@@ -402,21 +444,30 @@ primary_region = "nrt"
   PORT = "8000"
 
 [http_service]
+  # 容器里实际监听的端口
   internal_port = 8000
+  # 强制 HTTPS
   force_https = true
+  # 没流量就停机器，省钱
   auto_stop_machines = "stop"
   auto_start_machines = true
+  # 常驻一台，避免冷启动
   min_machines_running = 1
 
 [[services.tcp_checks]]
+  # 探活间隔
   interval = "15s"
   timeout = "2s"
+  # 启动宽限，这段时间内失败不判死
   grace_period = "10s"
 ```
 
 ```bash
+# 下面这段：设置 secrets、建库挂库、部署、加域名
+# 密钥写进平台，不进仓库
 flyctl secrets set DATABASE_URL=... JWT_SECRET=... ANTHROPIC_API_KEY=...
 flyctl postgres create --name conduit-db --region nrt
+# 挂上后平台会自动注入 DATABASE_URL
 flyctl postgres attach conduit-db
 flyctl deploy
 flyctl logs
@@ -431,6 +482,7 @@ WebSocket、SSE 在 Fly 都原生支持。`min_machines_running=1` 防止冷启�
 > Fly 上面有了，Railway 这里给最短路径。Railway 比 Fly 更"傻瓜"：推镜像就起，不用写 toml。
 
 ```bash
+# 下面这段：Railway 三步部署——装 CLI、登录、init 后直接 up
 npm i -g @railway/cli        # 或 scoop install railway
 railway login                # 浏览器授权
 railway init                 # 建项目，生成 railway.json 链接
@@ -440,8 +492,10 @@ railway up                   # 直接部署当前目录（有 Dockerfile 就用�
 加 Postgres / Redis：
 
 ```bash
+# 下面这段：给 Railway 项目加 Postgres / Redis，并注入变量
 railway add --database postgres
 railway add --database redis
+# 平台内置变量用 ${{}} 引用
 railway variables --set "JWT_SECRET=xxx" --set "DATABASE_URL=${{Postgres.DATABASE_URL}}"
 ```
 
@@ -463,6 +517,7 @@ railway variables --set "JWT_SECRET=xxx" --set "DATABASE_URL=${{Postgres.DATABAS
 CI 里部署（接 §9 的 workflow，把 deploy job 换一种）：
 
 ```yaml
+      # 下面这段：在 CI 里用 Railway 官方 action 部署，token 从 secrets 取
       - uses: railwayapp/composite-action@v1
         with:
           railway-environment: production

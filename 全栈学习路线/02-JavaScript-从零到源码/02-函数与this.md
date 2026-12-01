@@ -29,6 +29,7 @@ updated: 2026-11-25
 ## 1. 函数声明 vs 函数表达式
 
 ```javascript
+// 下面这段：函数声明 vs 函数表达式的唯一区别就是"提不提升"——声明能提前调用，表达式只能先赋值后用
 // 声明式：会被"提升"到顶部
 function add(a, b) { return a + b; }
 console.log(add(1, 2)); // 即使写在前面也能调用
@@ -49,6 +50,7 @@ const sub = function(a, b) { return a - b; };
 ## 2. 箭头函数
 
 ```javascript
+// 下面这段：箭头函数的简写阶梯——单表达式自动 return、单参数可省括号、无参必须写 ()
 const add = (a, b) => a + b;            // 单表达式自动 return
 const square = x => x * x;              // 单参数可省括号
 const log = () => console.log('hi');    // 无参数必须写 ()
@@ -65,6 +67,7 @@ const make = x => ({ value: x });       // 返回对象字面量要套 ()
 ## 3. 默认参数 + 剩余参数
 
 ```javascript
+// 下面这段：默认参数 + 剩余参数——传 undefined 会走默认值，但传 null 不会
 function greet(name = '陌生人', greeting = '你好') {
   return `${greeting}, ${name}!`;
 }
@@ -83,6 +86,7 @@ sum(1, 2, 3, 4);          // 10
 ## 4. 解构赋值
 
 ```javascript
+// 下面这段：三种解构——数组按位置、对象按键名，函数参数也能直接解构
 // 数组解构
 const [a, b, c] = [1, 2, 3];
 const [first, ...rest] = [1, 2, 3, 4];   // first=1, rest=[2,3,4]
@@ -107,6 +111,7 @@ showUser({ name: 'Tom' });    // Tom 0
 "高阶函数"= 接受函数为参数，或返回函数。
 
 ```javascript
+// 下面这段：高阶函数三剑客——map 变换、filter 筛选、reduce 累积，最后用链式串起来
 const nums = [1, 2, 3, 4, 5];
 
 // map：一对一变换
@@ -133,6 +138,7 @@ const result = nums
 
 ### 规则 1：默认绑定（普通调用）
 ```javascript
+// 下面这段：默认绑定——普通调用时 this 指向哪，完全取决于当前是不是严格模式
 function show() { console.log(this); }
 show();
 // 严格模式 → undefined
@@ -141,6 +147,7 @@ show();
 
 ### 规则 2：隐式绑定（作为方法调用）
 ```javascript
+// 下面这段：同一个方法，作为 user.hi() 调用时 this 指向 user；把方法摘出来单独调用，this 就"丢"了
 const user = {
   name: 'Tom',
   hi() { console.log(this.name); }
@@ -152,6 +159,7 @@ fn();             // undefined  this 丢了！
 
 ### 规则 3：显式绑定（call / apply / bind）
 ```javascript
+// 下面这段：三种显式绑定的用法对比——call/apply 立即执行，bind 返回锁死 this 的新函数
 function intro(city, hobby) {
   console.log(`${this.name} 来自 ${city}，喜欢 ${hobby}`);
 }
@@ -171,6 +179,7 @@ bound('写代码');                            // 后续可继续传参
 
 ### 规则 4：new 绑定
 ```javascript
+// 下面这段：new 绑定——new 会自动造空对象、把 this 指过去、执行函数体
 function User(name) { this.name = name; }
 const u = new User('Tom');
 // new 自动：1) 创建空对象  2) this 指向它  3) 执行函数体  4) 返回它
@@ -179,6 +188,7 @@ console.log(u.name); // 'Tom'
 
 ### 规则 5：箭头函数（继承外层）
 ```javascript
+// 下面这段：箭头函数的 this 在"定义时"就固定了，不随调用方式变化——fn1 里嵌的箭头继承 fn1 的 this，fn2 的外层是全局对象
 const obj = {
   name: 'Tom',
   fn1: function() { return () => this.name; },  // 箭头继承 fn1 的 this
@@ -195,8 +205,10 @@ obj.fn2();      // undefined  fn2 的外层是全局，没有 name
 ### 7.1 先写 myCall / myApply（思路：把函数挂到 ctx 上调用，再删掉）
 
 ```javascript
+// 下面这段：手写 myCall/myApply——核心技巧：把原函数临时挂到 ctx 上、以 ctx 的方式调用它，this 自然指向 ctx
 Function.prototype.myCall = function(ctx, ...args) {
   ctx = ctx ?? globalThis;
+  // ctx 传 null/undefined 时退回全局对象，和原生 call 的行为保持一致
   const key = Symbol();               // Symbol 防与 ctx 已有属性撞名
   ctx[key] = this;                    // this 就是被调用的那个函数
   const result = ctx[key](...args);   // 通过 ctx 调用 → this 自然指向 ctx
@@ -214,6 +226,7 @@ Function.prototype.myApply = function(ctx, argsArr = []) {
   return result;
 };
 
+// 测试：myCall / myApply 结果一致，区别只在传参形态
 function sum(a, b) { return this.base + a + b; }
 sum.myCall({ base: 100 }, 1, 2);      // 103
 sum.myApply({ base: 100 }, [1, 2]);   // 103 —— 结果同，传参形态不同
@@ -222,13 +235,16 @@ sum.myApply({ base: 100 }, [1, 2]);   // 103 —— 结果同，传参形态不�
 ### 7.2 myBind 基础版
 
 ```javascript
+// 下面这段：手写 myBind 基础版——返回一个闭包，调用时把"预置参数 + 后续参数"拼起来交给原函数
 Function.prototype.myBind = function(ctx, ...preArgs) {
   const fn = this;                       // this 是要 bind 的原函数
   return function(...laterArgs) {
+    // 这个返回的函数是闭包：记住了 ctx 和 preArgs，之后每次调用再拼上 laterArgs
     return fn.apply(ctx, [...preArgs, ...laterArgs]);
   };
 };
 
+// 测试：bind 之后 this 被锁死，普通调用也能拿到 name
 function intro(city, hobby) {
   return `${this.name}@${city}-${hobby}`;
 }
@@ -241,6 +257,7 @@ bound('写代码');   // 'Tom@北京-写代码'
 原生 `bind` 有条规则：**bind 后的函数若被 `new` 调用，ctx 会被忽略，this 指向新实例**（这正是 §6 里 `new > 显式绑定` 优先级的体现）。上面的基础版做不到——它永远绑死 ctx。规范版要加判断分支：
 
 ```javascript
+// 下面这段：myBind 规范版——先判断这次调用是不是被 new 触发的：是则 this 用新实例（忽略 ctx），否则才用 ctx
 Function.prototype.myBind = function(ctx, ...preArgs) {
   const fn = this;
   function bound(...laterArgs) {
@@ -258,6 +275,7 @@ Function.prototype.myBind = function(ctx, ...preArgs) {
 写完拿这 5 条打勾（第 5 条是基础版的照妖镜）：
 
 ```javascript
+// 下面这段：5 条验收用例——重点看第 ⑤ 条，基础版 myBind 会在那里露馅
 function intro(city, hobby) { return `${this.name}@${city}-${hobby}`; }
 const obj = { name: 'Tom' };
 
@@ -281,6 +299,7 @@ console.log(inst.tag);                              // 'from-new'
 
 ## 8. 立即执行函数 IIFE
 
+// 下面这段：IIFE = 定义完函数不保存、直接加 () 立刻执行；外层括号只是把函数表达式包起来，避免被当成函数声明
 ```javascript
 (function() {
   console.log('我立即执行');
@@ -294,10 +313,12 @@ console.log(inst.tag);                              // 'from-new'
 ## 9. 实战练习
 
 ### 练习 1：手写 EventEmitter（Node 同款）
+// 下面这段：手写事件系统——on 把回调存进字典，emit 取出所有回调逐个执行，off 把指定回调从列表里删掉
 ```javascript
 class EventEmitter {
   constructor() { this.events = {}; }
   on(name, fn) {
+    // ??=：this.events[name] 为空时先初始化成空数组，再 push 回调
     (this.events[name] ??= []).push(fn);
   }
   emit(name, ...args) {
@@ -314,6 +335,7 @@ bus.emit('msg', 'hello');   // 收到 hello
 ```
 
 ### 练习 2：this 谜题
+// 下面这段：同一对象里普通方法和箭头函数的 this 对比——普通方法看"怎么调"，箭头函数看"在哪定义"
 ```javascript
 const obj = {
   x: 10,
@@ -328,6 +350,7 @@ console.log(obj.fn.call({ x: 99 }));       // 99
 ```
 
 ### 练习 3：链式调用计算器
+// 下面这段：链式调用的秘诀——每个运算方法做完计算后 return this（返回对象自己），下个方法才能接着往上链
 ```javascript
 class Calc {
   constructor(v = 0) { this.v = v; }

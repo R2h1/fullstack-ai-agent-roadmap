@@ -34,6 +34,7 @@ updated: 2026-11-25
 - 有注解：合同上写"甲方在 2026/06/19 前给乙方 100 个苹果"——一目了然。
 
 ```python
+# 下面这段：有注解 vs 没注解的对比 —— 注解把错误从运行时提前到写代码时
 # 没注解（传错了运行时才炸）
 def add(a, b):
     return a + b
@@ -52,6 +53,9 @@ def add(a: int, b: int) -> int:
 ## 2. 基础类型注解 🧱
 
 ```python
+# 下面这段：类型注解的基本形式 —— 变量用「名字: 类型 = 值」，
+# 函数用「参数: 类型」+「-> 返回类型」。注意这些注解只是「说明书」，
+# 运行时 Python 并不检查，传错类型照样会跑到一半才炸（除非用 Pydantic 校验）。
 name: str = "Alice"
 age: int = 18
 height: float = 1.75
@@ -82,6 +86,9 @@ def greet(name: str, times: int = 1) -> None:
 | `Final[int]`                 | 常量，不能再赋值                   | `PI: Final = 3.14`         |
 
 ```python
+# 下面这段：typing 两个进阶工具的用法 ——
+# Literal 把取值限定在「字面量集合」里，是校验字符串枚举的利器；
+# Callable 则描述「函数的形状」，让回调参数也有类型约束。
 from typing import Literal, Callable
 
 def open_file(path: str, mode: Literal["r", "w", "a"] = "r") -> None:
@@ -102,6 +109,7 @@ print(apply(lambda n: n * 2, 5))      # 10
 <summary>👀 参考答案</summary>
 
 ```python
+# 下面这段：手写解析函数 —— 用 isinstance 分流，非法输入抛 ValueError
 def parse_age(value: str | int) -> int:
     if isinstance(value, int):
         return value
@@ -120,6 +128,7 @@ print(parse_age(18), parse_age("20"))     # 18 20
 如果你写了一个"装任何类型的栈"，你不希望写两次（一次给 int 一次给 str）：
 
 ```python
+# 下面这段：泛型类的标准写法 —— TypeVar 占位 + Generic[T]，让容器能装任意类型
 from typing import TypeVar, Generic
 
 # T 是「类型占位符」—— 它本身不是类型，是「某个类型」的代号。
@@ -160,6 +169,7 @@ s.push("oops")     # mypy 报错：期望 int，得到 str
 **类比**：你不在乎它**叫什么名字**（class），只在乎它**会不会嘎嘎叫**（方法）。
 
 ```python
+# 下面这段：Protocol 结构化类型 —— 不继承也能满足契约，靠的是「长得像」
 from typing import Protocol
 
 class Drawable(Protocol):
@@ -196,6 +206,7 @@ render([Circle(), Square()])     # ✅ 它们都没继承 Drawable，但都"长�
 ## 6. TypedDict：给字典加结构 📋
 
 ```python
+# 下面这段：TypedDict 给字典加结构 —— 只在类型检查器里存在，运行时仍是普通 dict
 from typing import TypedDict
 
 
@@ -225,6 +236,9 @@ bad: User = {"id": "1"}                                       # mypy 报错
 ## 7. 类型别名：给复杂类型起小名 🏷️
 
 ```python
+# 下面这段：type 别名 —— 给长而复杂的类型起个短名字，
+# 让注解可读。别名只是「符号替换」，不产生新类型，运行时也毫无开销；
+# 右侧的 "JSON" 加引号是前向引用，因为 JSON 要递归引用自己。
 type UserId = int                       # Python 3.12+ 新语法
 type Vector = list[float]
 type JSON = dict[str, "JSON"] | list["JSON"] | str | int | float | bool | None
@@ -240,6 +254,7 @@ def add_one(uid: UserId) -> UserId:
 安装：
 
 ```bash
+# 下面这段：安装并运行 mypy —— 先装成开发依赖，再让它检查指定文件
 pip install mypy
 mypy your_file.py
 ```
@@ -247,6 +262,7 @@ mypy your_file.py
 例子：
 
 ```python
+# 下面这段：mypy 的报错演示 —— bad.py 里故意传错类型，让 mypy 抓出来
 # bad.py
 def add(a: int, b: int) -> int:
     return a + b
@@ -264,6 +280,7 @@ Found 1 error in 1 file
 
 ```toml
 [tool.mypy]
+# mypy 按这个版本的标准库来查类型，别写比你实际运行环境更高的版本
 python_version = "3.13"
 strict = true                  # 全部最严格
 disallow_untyped_defs = true   # 函数必须写注解
@@ -276,6 +293,7 @@ disallow_untyped_defs = true   # 函数必须写注解
 ruff 用 Rust 写，比 flake8 / black / isort 快 10-100 倍。**一个工具替代三个**。
 
 ```bash
+# 下面这段：ruff 的三条常用命令 —— 检查、自动修复、格式化
 pip install ruff
 ruff check .          # 静态检查
 ruff format .         # 自动格式化
@@ -285,10 +303,12 @@ ruff format .         # 自动格式化
 
 ```toml
 [tool.ruff]
+# ruff 的两处基础配置：行宽上限 + 按哪个 Python 版本解析语法
 line-length = 100
 target-version = "py313"
 
 [tool.ruff.lint]
+# select 决定启用哪些规则组，E/F/I 是最小可用集（风格、未用变量、import 排序）
 select = ["E", "F", "I", "UP", "B", "SIM"]  # 错误/未用/import 排序/升级语法/bugbear/简化
 ```
 
@@ -307,6 +327,7 @@ pip install pydantic
 ```
 
 ```python
+# 下面这段：Pydantic v2 模型的标准写法 —— 字段约束 + 自定义校验器
 from pydantic import BaseModel, Field, EmailStr, field_validator
 
 class User(BaseModel):
@@ -380,6 +401,7 @@ email
 ### 序列化：model_dump / model_dump_json
 
 ```python
+# 下面这段：序列化 —— model_dump 转 dict、model_dump_json 转 JSON 字符串
 print(u.model_dump())              # 转 dict
 # v2 的 API（v1 是 .dict()）。
 # 返回的是「纯 Python dict」——嵌套的 BaseModel 也会递归转成 dict。
@@ -394,6 +416,7 @@ print(u.model_dump_json(indent=2)) # 转 JSON
 ### 反序列化
 
 ```python
+# 下面这段：反序列化 —— model_validate_json 一步完成「解析 + 校验 + 造实例」
 data = '{"id": 2, "name": "Bob", "age": 30, "email": "b@x.com"}'
 u2 = User.model_validate_json(data)
 # v2 的 API（v1 是 .parse_raw()）。
@@ -591,6 +614,7 @@ $ python todo.py done 99
 <summary>👀 参考答案</summary>
 
 ```python
+# 下面这段：model_validator(mode="after") 做跨字段校验 —— 校验整个模型装好后
 from pydantic import model_validator
 
 class Task(BaseModel):
@@ -615,6 +639,7 @@ class Task(BaseModel):
 <summary>👀 参考答案</summary>
 
 ```python
+# 下面这段：把 id 分配改成「持久化发号器」—— next_id 随文件一起存，删任务也不复用
 class TaskList(BaseModel):
     tasks: list[Task] = []
     next_id: int = 1          # 持久化的"发号器"，随 save 一起写进 JSON

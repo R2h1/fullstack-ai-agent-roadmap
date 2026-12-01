@@ -31,6 +31,7 @@ updated: 2026-12-01
 **类比**：你在中国，对方在法国，ORM 是同声传译——你说 Python（对象），数据库听 SQL；它中间翻译。
 
 ```python
+# 下面这段：同一段 ORM 代码与它被翻译成的 SQL 对照——对象操作 vs 关系型语句
 # 你写：
 user = await session.get(User, 1)
 user.name = "alice"
@@ -63,12 +64,14 @@ UPDATE users SET name = 'alice' WHERE id = 1;
 ### 安装
 
 ```bash
+# SQLAlchemy 2.0（带 asyncio 支持）+ asyncpg 驱动 + Alembic 迁移工具，一套装齐
 pip install "sqlalchemy[asyncio]>=2.0" asyncpg alembic
 ```
 
 ### Engine + Session
 
 ```python
+# db.py：Engine 是"连接池 + 引擎"（管怎么连库），Session 是"一次操作的会话"（管事务边界）
 # db.py
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
@@ -84,7 +87,9 @@ engine = create_async_engine(
 )
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+# expire_on_commit=False：commit 后对象不"过期"，后续还能直接读属性，不用重新查库
 
+# FastAPI 依赖注入用的会话工厂：每个请求进来开一个 Session，用完自动关
 async def get_session():
     async with SessionLocal() as s:
         yield s
@@ -93,6 +98,7 @@ async def get_session():
 ### 模型定义
 
 ```python
+# models.py：三个模型类 + 多对多中间表。Mapped[T] 是类型注解，SQLAlchemy 据此生成表结构和类型检查
 # models.py
 from datetime import datetime
 import uuid
@@ -116,6 +122,8 @@ class User(Base):
     #    交给数据库 now()（server_default）或写 default=lambda: datetime.now(UTC)
 
     posts: Mapped[list["Post"]] = relationship(back_populates="author", cascade="all, delete-orphan")
+    # back_populates 是双向对称声明：User.posts ↔ Post.author 互指；
+    # cascade="all, delete-orphan"：删用户时其文章跟着删（对应 SQL 的 ON DELETE CASCADE）
 
 class Post(Base):
     __tablename__ = "posts"
@@ -127,8 +135,10 @@ class Post(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), index=True)
 
     author: Mapped["User"] = relationship(back_populates="posts")
+    # secondary 指向多对多中间表：查 post.tags 时 SQLAlchemy 自动走 post_tags 表拼关系
     tags:   Mapped[list["Tag"]] = relationship(secondary="post_tags", back_populates="posts")
 
+    # 表级附加约束：复合索引（覆盖"某作者按时间查文章"）+ 复合唯一（同一作者不能有重名文章）
     __table_args__ = (
         Index("ix_post_author_created", "author_id", "created_at"),
         UniqueConstraint("author_id", "title", name="uq_author_title"),
@@ -165,6 +175,7 @@ class PostTag(Base):
 ### 自引用多对多：Follow（Conduit / mini-twitter 都躲不开）
 
 ```python
+# 自引用多对多：follows 表的两列都指向 users，靠 primaryjoin/secondaryjoin 区分"我关注的人"和"关注我的人"
 class Follow(Base):
     __tablename__ = "follows"
     follower_id: Mapped[uuid.UUID] = mapped_column(
@@ -175,12 +186,15 @@ class Follow(Base):
 
 class User(Base):
     # ... 前面的字段不变，加两段关系：
+    # following：从"我"出发，经 follows.follower_id 找到我关注的人
     following: Mapped[list["User"]] = relationship(
         secondary="follows",
+        # primaryjoin：起点（User.id）连到中间表哪列（follower_id=我）；secondaryjoin：中间表哪列连到终点（followee_id=对方）
         primaryjoin="User.id == Follow.follower_id",
         secondaryjoin="User.id == Follow.followee_id",
         back_populates="followers",
     )
+    # followers：方向反过来——从中间表 followee_id 连到"关注我的人"。两段 join 写反，关注和粉丝就互换了
     followers: Mapped[list["User"]] = relationship(
         secondary="follows",
         primaryjoin="User.id == Follow.followee_id",
@@ -206,6 +220,8 @@ s.add(Follow(follower_id=alice.id, followee_id=bob.id))
 判别列，SQLAlchemy 原生支持：
 
 ```python
+# 单表继承：一张 notifications 表存三种通知，子类只写自己多出来的字段；
+# 判别列 type 上挂 polymorphic_on，查询时按它自动还原成对应子类
 class Notification(Base):
     __tablename__ = "notifications"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -224,6 +240,7 @@ class PushNotification(Notification):
     __mapper_args__ = {"polymorphic_identity": "push"}
 
 # 查询自动分派子类：
+# select(Notification) 查出来的行，SQLAlchemy 按判别列自动还原成 InAppNotification / PushNotification 实例
 rows = (await session.execute(
     select(Notification).where(Notification.user_id == me)   # 拿到的是 InApp/Push 实例
 )).scalars().all()
@@ -245,6 +262,7 @@ Prisma 干脆不支持——这是 SQLAlchemy 表达力的卖点之一。
 ## 三、查询
 
 ```python
+# 下面这段：SQLAlchemy 2.0 六大查询写法——主键取对象、条件排序分页、JOIN、聚合、分组、原生 SQL
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload, joinedload
 
@@ -258,7 +276,7 @@ stmt = (select(Post)
         .limit(20))
 posts = (await session.execute(stmt)).scalars().all()
 
-# 3. JOIN
+# 3. JOIN：select(Post, User) 联合查，join 指定连接条件，结果每行是 (post, user) 元组
 stmt = (select(Post, User)
         .join(User, Post.author_id == User.id)
         .where(User.is_active == True))
@@ -286,6 +304,7 @@ rows = await session.execute(text("SELECT * FROM users WHERE email = :e"), {"e":
 **问题模式**：
 
 ```python
+# 下面这段：N+1 的典型现场——查出 20 个用户后逐个访问关系属性，每次访问都发一条 SQL
 users = (await session.execute(select(User).limit(20))).scalars().all()
 for u in users:
     print(u.username, len(u.posts))   # u.posts 是未加载的集合 → 触发 lazy load
@@ -296,6 +315,7 @@ for u in users:
 async 不允许）。实测过的两种应对：
 
 ```python
+# 下面这段：async 下用 selectinload 显式预加载关系，把 N+1 的 21 条 SQL 压成 2 条
 # async 正解：查询时显式预加载，集合已在内存
 stmt = select(User).options(selectinload(User.posts)).limit(20)
 users = (await session.execute(stmt)).scalars().all()
@@ -318,6 +338,7 @@ for u in users:
 | **selectin** | `IN (id, id, ...)` 二次查询 | **one-to-many 推荐** |
 
 ```python
+# 下面这段：单查询加载策略 joinedload——一次 JOIN 拉完，但 one-to-many 会把行数乘开
 # 或单查询 joinedload（注意 one-to-many 会乘行数，集合结果要 .unique()）
 stmt = select(User).options(joinedload(User.posts)).limit(20)
 ```
@@ -329,6 +350,7 @@ stmt = select(User).options(joinedload(User.posts)).limit(20)
 ## 五、Alembic 迁移
 
 ```bash
+# 生成 alembic 目录骨架（alembic.ini 配置 + versions/ 存迁移脚本 + env.py 迁移运行时）
 alembic init alembic
 ```
 
@@ -338,24 +360,25 @@ alembic init alembic
 > `alembic revision --autogenerate` 直接报错。把 env.py 的 run_migrations 改成异步版：
 
 ```python
+# alembic/env.py（异步模板核心两段）：项目用 asyncpg 驱动，迁移引擎也必须是异步的，否则 autogenerate 直接报错
 # alembic/env.py（异步模板核心两段）
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy import pool
 
-def run_migrations_offline(): ...   # offline 模式不变
+def run_migrations_offline(): ...   # offline 模式不变（生成 SQL 不连库）
 
 async def run_async_migrations():
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+        prefix="sqlalchemy.",          # 从 ini 里读 sqlalchemy.url 等配置
+        poolclass=pool.NullPool,       # 迁移是短任务，用空池：用完即断，不保留常驻连接
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)   # 迁移本体是同步 API，run_sync 包一层
     await connectable.dispose()
 
 def run_migrations_online():
-    asyncio.run(run_async_migrations())
+    asyncio.run(run_async_migrations())   # 同步入口里用 asyncio.run 起异步迁移
 ```
 
 （完整模板见 Alembic 官方 docs 的 async 例程；`sqlalchemy.url` 写在 alembic.ini 或用
@@ -364,6 +387,7 @@ def run_migrations_online():
 ### 自动生成
 
 ```bash
+# 迁移全流程五连：autogenerate 生成迁移 → upgrade 应用到最新 → downgrade 回退一步 → 查当前版本 → 看历史
 alembic revision --autogenerate -m "create users and posts"
 alembic upgrade head
 alembic downgrade -1
@@ -379,10 +403,14 @@ alembic history
 ### 数据迁移
 
 ```python
+# 下面这段：迁移脚本里的数据迁移套路——加列 → 回填历史数据 → 收紧约束，三步走
+# 迁移脚本里不只是改结构，还能顺手改数据：先加列 → 回填历史数据 → 再收紧为非空
 def upgrade():
     op.add_column("users", sa.Column("display_name", sa.String(50)))
     # 数据迁移
+    # op.execute 直接跑裸 SQL 回填：先加列是空的，得靠这条 UPDATE 把老数据填进去
     op.execute("UPDATE users SET display_name = username")
+    # 回填完才能加 NOT NULL，否则存量行是 NULL 会直接报错
     op.alter_column("users", "display_name", nullable=False)
 ```
 
@@ -391,6 +419,7 @@ def upgrade():
 ## 六、连接池与读写分离
 
 ```python
+# 读写分离：主库负责写、只读副本负责读，两套路子分开建。pool_size 按"压力来源"给：读多所以读库给更大池
 # 主库
 write_engine = create_async_engine(DATABASE_URL_WRITE, pool_size=20)
 # 只读库（多个）
@@ -400,6 +429,7 @@ WriteSession = async_sessionmaker(write_engine, expire_on_commit=False)
 ReadSession  = async_sessionmaker(read_engine,  expire_on_commit=False)
 
 # 推荐：应用层显式路由——语义清楚，不会和 autobegin 打架
+# 读接口拿 ReadSession（查副本，省主库压力）；写接口拿 WriteSession（必须走主库）
 async def list_articles(...):
     async with ReadSession() as s:      # 只读接口拿 ReadSession
         return (await s.execute(stmt)).scalars().all()
@@ -431,14 +461,18 @@ Conduit 会用到、但 05 章没讲的四个进阶点。
 ### 1. relations()：声明式关系查询（Drizzle 的招牌）
 
 ```ts
+// schema.ts 续：relations() 声明"这个表能顺带查出哪些关联表"，many/one 标注方向（一对多 / 多对一）
 // schema.ts 续
 import { relations } from "drizzle-orm";
 
+// 用户侧：一个用户有多个 post、多条 follow
 export const usersRelations = relations(users, ({ many }) => ({
   posts: many(posts),
+  // relationName：follows 表两列都指 users，用这个名字区分"我是 follower"和"我是 followee"
   follows: many(follows, { relationName: "follower" }),
 }));
 
+// 文章侧：一篇文章对应一个作者（one）、多条评论（many）
 export const postsRelations = relations(posts, ({ one, many }) => ({
   author: one(users, { fields: [posts.authorId], references: [users.id] }),
   comments: many(comments),
@@ -457,6 +491,8 @@ const data = await db.query.users.findMany({
 ### 2. $inferSelect / $inferInsert：表类型白送
 
 ```ts
+// 从表定义直接推导 TS 类型，不用手写 interface：$inferSelect 是"查出来有的字段"（含 id），
+// $inferInsert 是"插入时能给的字段"（id 由数据库生成，可缺省）
 type User    = typeof users.$inferSelect;   // 带 id（查出来的行）
 type NewUser = typeof users.$inferInsert;   // id 可缺省（插入用）
 ```
@@ -466,21 +502,23 @@ FastAPI 侧对应 Pydantic 的 UserOut / UserCreate 双模型——Drizzle 从�
 ### 3. 动态条件拼装（列表接口的过滤参数）
 
 ```ts
+// 列表接口的动态过滤：把可选条件收集进数组，有值才加，最后 and(...) 拼成一个 WHERE
 import { type SQL, and, eq, gte, ilike } from "drizzle-orm";
 
 const conds: SQL[] = [];
-if (q.author)   conds.push(eq(posts.authorId, q.author));
-if (q.since)    conds.push(gte(posts.createdAt, new Date(q.since)));
-if (q.search)   conds.push(ilike(posts.title, `%${q.search}%`));
+if (q.author)   conds.push(eq(posts.authorId, q.author));        // 精确匹配作者
+if (q.since)    conds.push(gte(posts.createdAt, new Date(q.since)));  // 时间下界
+if (q.search)   conds.push(ilike(posts.title, `%${q.search}%`));      // 标题模糊匹配
 
 const rows = await db.select().from(posts)
-  .where(conds.length ? and(...conds) : undefined)
+  .where(conds.length ? and(...conds) : undefined)   // 一个条件都没有就不过滤
   .limit(20);
 ```
 
 ### 4. 事务 + push/studio 两个工作流命令
 
 ```ts
+// 事务：db.transaction 回调里拿到 tx（绑定同一个事务的连接），任一条失败整体回滚
 await db.transaction(async (tx) => {
   const [p] = await tx.insert(posts).values({ title, body, authorId }).returning();
   await tx.insert(follows).values({ followerId: me, followeeId: p.authorId });
@@ -488,7 +526,10 @@ await db.transaction(async (tx) => {
 ```
 
 ```bash
+# drizzle-kit 两个工作流命令：push 是开发期草稿，studio 是可视化查看
+# push：把 schema 直接推到数据库，不生成迁移文件，开发期迭代最快，但没法回滚、也不适合上生产
 pnpm drizzle-kit push    # 开发期：schema 直推数据库，不生成迁移文件（快糙猛）
+# studio：起一个本地网页看表和改数据，像 DataGrip 一样翻表
 pnpm drizzle-kit studio  # 浏览器打开你的库，像 DataGrip 一样翻表
 ```
 

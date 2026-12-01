@@ -40,6 +40,7 @@ updated: 2026-11-29
 用第 01 章《Python 从零到源码》里学过的 `uv`：
 
 ```bash
+# uv init 建项目骨架，cd 进入；uv add 把 FastAPI 全家桶装进当前环境（uvicorn 是 ASGI 服务器）
 uv init blog-api && cd blog-api
 uv add fastapi "uvicorn[standard]" pydantic-settings "pydantic[email]"
 ```
@@ -50,11 +51,13 @@ uv add fastapi "uvicorn[standard]" pydantic-settings "pydantic[email]"
 `main.py`：
 
 ```python
+# 最小 FastAPI 应用：创建 app 实例 → 用装饰器把一个函数注册成路由（URL → 函数 的映射）
 from fastapi import FastAPI
 
+# title / version 会出现在 /docs 顶部和 OpenAPI 文件里，别留默认值
 app = FastAPI(title="Blog API", version="0.1.0")
 
-@app.get("/")
+@app.get("/")   # @app.get：GET 方法访问 "/" 时执行下面函数，返回的 dict 自动转 JSON
 def root():
     return {"hello": "world"}
 ```
@@ -62,6 +65,9 @@ def root():
 跑起来：
 
 ```bash
+# 下面这段：起开发服务器——main:app 指向模块里的 app 实例
+# --reload：改代码自动重启，调试期必备；上生产要去掉（它会拖慢性能、占内存）
+# main:app 表示"模块 main 里的 app 变量"，冒号不能省
 uv run uvicorn main:app --reload
 ```
 
@@ -70,16 +76,21 @@ uv run uvicorn main:app --reload
 ## 3. 路径参数 / 查询参数 / 请求体
 
 ```python
+# 三种参数各来一个：URL 里的 {article_id} 是路径参数，URL 问号后的参数是查询参数，
+# Pydantic 模型（ArticleIn）自动被当成请求体并做校验
 from fastapi import FastAPI, Query, Path
 from pydantic import BaseModel, Field
 
 app = FastAPI()
 
 class ArticleIn(BaseModel):
+    # Field 是校验规则：标题 1~120 字，tags 缺省给空列表
     title: str = Field(min_length=1, max_length=120)
     body: str
+    # 可变默认值在 Pydantic 里是安全的：每个实例会拿到自己的拷贝，不会共享同一个 list
     tags: list[str] = []
 
+# 继承后加字段：创建时用 ArticleIn（校验输入），返回时用 ArticleOut（约束输出）
 class ArticleOut(ArticleIn):
     id: int
 
@@ -92,6 +103,7 @@ def get_article(
 
 @app.post("/articles", response_model=ArticleOut, status_code=201)
 def create_article(payload: ArticleIn):             # 请求体（自动 422）
+    # model_dump() 把模型变回 dict，**展开后与 id 拼成响应
     return {"id": 1, **payload.model_dump()}
 ```
 
@@ -103,15 +115,19 @@ def create_article(payload: ArticleIn):             # 请求体（自动 422）
 ## 4. Pydantic v2 关键技巧
 
 ```python
+# Pydantic v2 的两类校验：字段级（EmailStr、Field）和"自定义函数级"（field_validator）
 from pydantic import BaseModel, EmailStr, field_validator, ConfigDict
 from datetime import datetime
 
 class UserCreate(BaseModel):
+    # EmailStr 需要 email-validator 包，否则 ImportError
     email: EmailStr
     password: str = Field(min_length=8)
 
+    # @field_validator 挂在字段上：校验不过就抛 ValueError，FastAPI 自动转 422
     @field_validator("password")
     @classmethod
+    # @classmethod 必须有：Pydantic v2 的校验器是类方法，不是实例方法
     def strong(cls, v: str) -> str:
         if not any(c.isdigit() for c in v):
             raise ValueError("password must contain a digit")
@@ -157,6 +173,8 @@ blog/
 `modules/users/router.py`：
 
 ```python
+# 业务模块只导出一个 APIRouter：prefix 统一路径前缀，tags 给 /docs 分组
+# 依赖（get_user_service）写在依赖项上，路由函数只干"编排"，业务在 service 层
 from fastapi import APIRouter, Depends
 from .schemas import UserOut, UserCreate
 from .service import UserService, get_user_service
@@ -171,6 +189,8 @@ async def create(payload: UserCreate, svc: UserService = Depends(get_user_servic
 `main.py`：
 
 ```python
+# 总入口：把各模块的 router"挂"进主 app，prefix="/api" 给所有端点加统一前缀
+# 路由规则：模块内写相对路径，最终 URL = /api + 模块 prefix + 路由路径
 from fastapi import FastAPI
 from modules.users.router import router as users_router
 from modules.articles.router import router as articles_router
@@ -190,10 +210,13 @@ app.include_router(articles_router, prefix="/api")
 - 测试时可一行替换（`app.dependency_overrides`）
 
 ```python
+# 依赖注入三连：get_db 负责数据库连接 → get_current_user 负责验身份 → require_admin 负责查权限。
+# 嵌套写法（下面依赖上面）让 FastAPI 按拓扑顺序自动执行，并在同一请求内共享 get_db 的连接
 from fastapi import Depends, Header, HTTPException
 
 def get_db():
     db = SessionLocal()          # core/db.py 里的 Session 工厂，实战一节给完整版
+    # 用 yield 而不是 return：yield 之前是"建立"，之后是"清理"，FastAPI 保证 finally 一定执行
     try:
         yield db          # yield 之前是"建立"，之后是"清理"
     finally:
@@ -201,18 +224,22 @@ def get_db():
 
 def get_current_user(token: str = Header(alias="Authorization"), db = Depends(get_db)):
     # decode_and_lookup：剥掉 "Bearer " 前缀 → 验签 → 查用户，第 03 篇实现
+    # 注意：这里 db 参数写了 Depends(get_db)，所以 get_db 会先跑完，再进本函数
     user = decode_and_lookup(token.removeprefix("Bearer "), db)
     if not user:
+        # 401 要带 WWW-Authenticate 头，规范要求浏览器据此弹出登录框
         raise HTTPException(401)
     return user
 
 def require_admin(user = Depends(get_current_user)):
+    # 嵌套依赖：先执行 get_current_user 拿到 user，再判断角色；403 = 已认证但没权限
     if not user.is_admin:
         raise HTTPException(403)
     return user
 
 @router.delete("/articles/{id}")
 def delete_article(id: int, _: None = Depends(require_admin)):
+    # 下划线 _ 表示"这个参数只为触发鉴权，不实际使用"，依赖会先于函数体执行
     ...
 ```
 
@@ -224,30 +251,40 @@ def delete_article(id: int, _: None = Depends(require_admin)):
 ## 7. 中间件
 
 ```python
+# 两个官方中间件：CORS 允许浏览器跨域调用（前端域名 ≠ 后端域名时必须有），
+# GZip 压缩响应体；add_middleware 后加的在执行顺序上在外层
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://yourapp.com"],
+    # 生产别写 ["*"]：配了 allow_credentials=True 时浏览器会直接拒绝通配符来源
+    allow_origins=["https://yourapp.com"],   # 允许的前端来源，生产别写 ["*"]
+    # allow_credentials 允许带 Cookie / Authorization 头
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+# minimum_size：小于 1KB 的响应压缩不划算（压缩头本身就有开销），直接原样发
+app.add_middleware(GZipMiddleware, minimum_size=1000)   # 小于 1KB 的响应不压缩（不值得）
 ```
 
 自定义中间件（请求 ID + 耗时）：
 
 ```python
+# 自定义中间件：给每个请求生成/透传 X-Request-ID（日志追踪用），并记录处理耗时
+# dispatch 里的 call_next(request) 就是把请求交给后面所有中间件 + 路由，再拿回响应
 import time, uuid
 from starlette.middleware.base import BaseHTTPMiddleware
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        # 上游带了就沿用，没带就生成
         rid = request.headers.get("X-Request-ID", uuid.uuid4().hex)
+        # perf_counter 是单调时钟，测耗时要它；time.time() 会因系统校时被往回跳
         start = time.perf_counter()
         response = await call_next(request)
+        # 把 rid 塞回响应头，前端报错时截图就能带上网关/后端整条链路的 id
         response.headers["X-Request-ID"] = rid
         response.headers["X-Process-Time"] = f"{time.perf_counter() - start:.3f}"
         return response
@@ -258,15 +295,19 @@ app.add_middleware(RequestIDMiddleware)
 ## 8. 全局异常处理
 
 ```python
+# 自定义异常 + 全局 handler：业务里 raise BizError，由这里统一转成 JSON 错误体，
+# 不用在每个路由里重复写错误返回
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 class BizError(Exception):
+    # 业务异常自带三个字段：机器可读错误码、给人看的消息、HTTP 状态码
     def __init__(self, code: str, message: str, status: int = 400):
         self.code, self.message, self.status = code, message, status
 
 @app.exception_handler(BizError)
 async def biz_error_handler(req: Request, exc: BizError):
+    # FastAPI 注入了 req 和 exc，返回 JSONResponse 时状态码和内容都按异常里的定义走
     return JSONResponse(
         status_code=exc.status,
         content={"error": {"code": exc.code, "message": exc.message}},
@@ -278,6 +319,8 @@ async def biz_error_handler(req: Request, exc: BizError):
 ## 9. 后台任务
 
 ```python
+# 后台任务：路由函数里先返回响应，add_task 的任务在响应发出之后才执行
+# 注意任务和请求同进程：进程挂了任务就没了，可靠投递要走第 06 篇的任务队列
 from fastapi import BackgroundTasks
 
 def send_welcome_email(email: str):
@@ -295,6 +338,8 @@ def register(payload: UserCreate, bg: BackgroundTasks, svc=Depends(get_user_serv
 ## 10. lifespan：启动 / 关闭
 
 ```python
+# lifespan 是应用级"启动 / 关闭"钩子：yield 之前在启动时跑一次，之后在关停时跑一次。
+# 在这里做所有"一次性、进程级"的事情（连外部资源），路由函数里就不要重复建连接了
 from contextlib import asynccontextmanager
 
 @asynccontextmanager
@@ -303,6 +348,7 @@ async def lifespan(app: FastAPI):
     app.state.redis = await create_redis_pool()
     yield
     # 关闭：优雅释放
+    # 这里必须 try/finally 兜底，否则关停时抛异常会打不开后面的清理步骤
     await app.state.redis.close()
 
 app = FastAPI(lifespan=lifespan)
@@ -313,18 +359,24 @@ app = FastAPI(lifespan=lifespan)
 最小可用 SQLite + SQLModel：
 
 ```bash
+# 加装 sqlmodel：SQLAlchemy 的薄封装，模型和 Pydantic 模型写法基本一样
 uv add sqlmodel
 ```
 
 ```python
 # core/db.py
+# SQLModel 的"接线"三件套 —— 引擎（engine）、建表（init_db）、会话工厂（get_session）。
+# get_session 稍后直接当 Depends 用，路由里写 db: Session = Depends(get_session) 就能拿到库连接
 from sqlmodel import SQLModel, create_engine, Session
 
+# 连接字符串：文件型 SQLite，首次运行自动建 app.db
 engine = create_engine("sqlite:///app.db")
 
+# 按所有 table=True 的模型建表
 def init_db(): SQLModel.metadata.create_all(engine)
 def get_session():
-    with Session(engine) as s: yield s
+    # with 会在退出时自动提交/回滚并关闭连接；配合 yield 让 FastAPI 在响应结束后再收尾
+    with Session(engine) as s: yield s               # 上下文管理器保证用完自动关闭，yield 同依赖注入的写法
 ```
 
 ```python
@@ -332,8 +384,11 @@ def get_session():
 from sqlmodel import SQLModel, Field
 
 class User(SQLModel, table=True):
+    # 主键自增，插入前允许为 None
     id: int | None = Field(default=None, primary_key=True)
+    # index=True 建索引（按邮箱查会快）；unique=True 保证不重复，两者可共存
     email: str = Field(index=True, unique=True)
+    # 存哈希不存明文，第 03 篇讲怎么生成
     hashed_password: str
     is_admin: bool = False
 ```
@@ -344,10 +399,13 @@ from sqlmodel import SQLModel, Field
 from datetime import datetime, UTC
 
 class Article(SQLModel, table=True):
+    # 主键用 int | None：建表时由数据库自增，所以入库前允许为 None
     id: int | None = Field(default=None, primary_key=True)
     title: str
     body: str
+    # foreign_key 指向 user.id；删用户时要先处理文章，否则外键约束会报错
     author_id: int = Field(foreign_key="user.id")
+    # default_factory 每次建对象都重新求值，比 default=datetime.now(...) 靠谱
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     # utcnow() 在 Python 3.12+ 已弃用（返回 naive 时间），用 now(UTC)
 ```
@@ -367,6 +425,7 @@ app = FastAPI(lifespan=lifespan)
 ```
 
 ```python
+# 下面这段：文章资源的完整 CRUD——列表、创建、查单条、改、删，鉴权走 §6 的 get_current_user
 # modules/articles/router.py
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
@@ -379,17 +438,21 @@ router = APIRouter(prefix="/articles", tags=["articles"])
 
 @router.get("", response_model=list[ArticleOut])
 def list_articles(skip: int = 0, limit: int = 20, db: Session = Depends(get_session)):
+    # offset/limit 是分页：skip 跳过的条数，limit 一页取多少
     return db.exec(select(Article).offset(skip).limit(limit)).all()
 
 @router.post("", response_model=ArticleOut, status_code=201)
 def create(payload: ArticleIn, db: Session = Depends(get_session), me=Depends(get_current_user)):
+    # author_id 从登录用户拿，绝不信客户端传的作者字段
     article = Article(**payload.model_dump(), author_id=me.id)
+    # commit 只把事务提交到数据库；refresh 之后才能拿到数据库生成的 id 和默认值
     db.add(article); db.commit(); db.refresh(article)
     return article
 
 @router.get("/{id}", response_model=ArticleOut)
 def get(id: int, db: Session = Depends(get_session)):
     a = db.get(Article, id)
+    # 404 而不是返回 None：前端拿到的结构永远一致
     if not a: raise HTTPException(404)
     return a
 
@@ -397,7 +460,9 @@ def get(id: int, db: Session = Depends(get_session)):
 def update(id: int, payload: ArticleIn, db: Session = Depends(get_session), me=Depends(get_current_user)):
     a = db.get(Article, id)
     if not a: raise HTTPException(404)
+    # 403 = 已认证但不是作者，改别人的文章直接挡掉
     if a.author_id != me.id: raise HTTPException(403)
+    # PUT 是整体替换：逐字段覆盖，不认识的字段不写
     for k, v in payload.model_dump().items(): setattr(a, k, v)
     db.add(a); db.commit(); db.refresh(a)
     return a
@@ -407,6 +472,7 @@ def delete(id: int, db: Session = Depends(get_session), me=Depends(get_current_u
     a = db.get(Article, id)
     if not a: raise HTTPException(404)
     if a.author_id != me.id: raise HTTPException(403)
+    # 204 = 成功但没有响应体，删完就别再 return 东西了
     db.delete(a); db.commit()
 ```
 

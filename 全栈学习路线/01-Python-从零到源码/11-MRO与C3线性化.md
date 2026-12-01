@@ -108,6 +108,8 @@ L[D] = [D, B, C, A, object]
 ### 例 2：`class E(D, A)`（前面广度优先算错的例子）
 
 ```
+# 下面这段：能建出类的继承链 —— 注意 E(D, A) 里 A 同时是祖先和直接父类
+# C3 要在「D 优先」和「A 是 D 的祖先」两个要求之间找出一致的顺序
 class A: pass
 class B: pass
 class C(A, B): pass
@@ -140,6 +142,8 @@ L[E] = [E, D, C, A, B, object]
 ### 例 3：无解
 
 ```
+# 下面这段：构造一个「祖先顺序冲突」的继承链 —— A(X,Y)、B(Y,X)、C(A,B)
+# 类定义到 C 这一行就会抛 TypeError，因为 C3 找不到一致的线性化
 class A(X, Y): pass
 class B(Y, X): pass
 class C(A, B): pass      # 类定义时即失败

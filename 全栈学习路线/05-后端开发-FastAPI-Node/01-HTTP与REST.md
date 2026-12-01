@@ -38,6 +38,7 @@ HTTP（HyperText Transfer Protocol）是**应用层协议**，跑在 TCP 之上�
 ### 一次请求长这样
 
 ```
+# 下面这段是浏览器实际发出的请求报文，用抓包工具看到的就是这个样子
 POST /api/articles HTTP/1.1
 Host: api.example.com
 Content-Type: application/json
@@ -57,6 +58,7 @@ Content-Length: 58
 响应同理：
 
 ```
+# 服务端回的响应报文：第一行是"协议 + 状态码 + 原因短语"，201 表示创建成功
 HTTP/1.1 201 Created
 Content-Type: application/json
 Location: /api/articles/42
@@ -201,6 +203,8 @@ OpenAPI 是描述 REST API 的 YAML/JSON 规范，写完可以：
 最小例子：
 
 ```yaml
+# OpenAPI 的最小骨架：info 写基本信息，paths 写每个端点（方法 + 参数 + 响应），
+# components 放可复用的 schema 和认证方式，paths 里用 $ref 引用它们
 openapi: 3.1.0
 info:
   title: Blog API
@@ -209,6 +213,7 @@ paths:
   /articles:
     get:
       summary: 列出文章
+      # parameters 描述这个端点吃哪些查询参数：in 决定放哪（query/header/path），schema 定类型和取值范围
       parameters:
         - name: tag
           in: query
@@ -233,6 +238,7 @@ paths:
                   total: { type: integer }
     post:
       summary: 创建文章
+      # security 声明这个端点要认证，引用的名字必须在 components.securitySchemes 里能找到
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -259,6 +265,7 @@ components:
   schemas:
     Article:
       type: object
+      # required 列出的字段缺失就报 422；没列的（比如 code）是可选的
       required: [id, title, body]
       properties:
         id: { type: integer }
@@ -276,6 +283,7 @@ components:
       properties:
         message: { type: string }
         code: { type: string, description: 机器可读错误码，如 title_required }
+  # 认证方式在这里统一定义；上面的 security 字段引用它的名字（bearerAuth），Swagger UI 据此渲染 Authorize 按钮
   securitySchemes:
     bearerAuth:
       type: http
@@ -294,10 +302,14 @@ components:
 - **HTTPie**：`pipx install httpie`（或 `brew install httpie`），人类友好的 curl 替身：
 
   ```bash
+  # HTTPie 用空格分隔参数：key==val 是查询参数，key=val 是 JSON body 字段，Header:val 是请求头
   http GET api.github.com/users/torvalds                    # = curl -i ...
   http GET api.example.com/users name==alice                # name== 是查询参数
   http POST api.example.com/articles Authorization:"Bearer $TOKEN" title="Hi" body="..."
   http --auth user:pass GET localhost:8000/users            # Basic 认证一行搞定
+  # ⚠️ $TOKEN 是 shell 变量，别写死进历史记录；Authorization:"..." 里的引号别省，
+  # 少了会被 shell 拆成多个参数
+  # 传文件用 --form（或 --multipart），普通 key=val 是发 JSON body
   ```
 
   语法记三条就够用：`key==val` 查询参数、`key=val` JSON body 字段、`Header:val` 请求头。
@@ -310,10 +322,13 @@ components:
 ### 任务 A：用 curl 调 GitHub API
 
 ```bash
+# 下面这段：用 curl 调 GitHub API 三个典型场景——列仓库、建 issue、查限流
 # 1. 列出某用户的仓库
+# -i：让 curl 打印响应头，方便直接看到状态码（HTTPie 则默认就输出头）
 curl -i https://api.github.com/users/torvalds/repos
 
 # 2. 用 token 创建一个 issue（先去 GitHub 设置 PAT）
+# -X 指定方法；-H 加请求头；-d 传 JSON 请求体；末尾 \ 表示续行，把一条命令拆多行写
 curl -X POST \
   -H "Authorization: Bearer $GH_TOKEN" \
   -H "Accept: application/vnd.github+json" \
@@ -321,6 +336,7 @@ curl -X POST \
   https://api.github.com/repos/<你>/sandbox/issues
 
 # 3. 看 rate limit
+# -I：只发 HEAD 请求拿响应头，不带 body——查限流信息用 HEAD 就够，省流量
 curl -I -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/users/octocat
 # 关注响应头里的 X-RateLimit-Limit / X-RateLimit-Remaining
 ```

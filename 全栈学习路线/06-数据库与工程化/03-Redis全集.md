@@ -38,12 +38,15 @@ Redis 还能干别的：分布式锁、限流、排行榜、消息队列、地�
 ## 二、安装
 
 ```bash
+# Docker 起 Redis 8：-p 映射端口（6379 是 Redis 默认端口），-v 挂数据目录（持久化文件落这里），
+# redis-server --appendonly yes 让容器以"开 AOF 持久化"模式启动
 docker run -d --name redis -p 6379:6379 \
   -v redisdata:/data \
   redis:8-alpine redis-server --appendonly yes
 ```
 
 ```bash
+# 进容器开交互式客户端：PING 是"探活"命令，返回 PONG 说明服务正常
 docker exec -it redis redis-cli
 127.0.0.1:6379> PING
 PONG
@@ -58,12 +61,13 @@ PONG
 ### 1. String（万能选手）
 
 ```bash
+# String 常用命令：存取值、做计数、带过期时间写——后面分布式锁和限流都建立在这几个之上
 SET name "alice"
 GET name
 SET counter 0
-INCR counter           # 原子 +1
+INCR counter           # 原子 +1（Redis 单线程执行，不会读改写之间被插队）
 INCRBY counter 5
-SETEX session 60 "tk"  # 60 秒过期
+SETEX session 60 "tk"  # 60 秒过期（EX 秒级过期是 String 最常用用法）
 SET key val NX EX 30   # 不存在才设置 + 30s 过期（分布式锁基础）
 ```
 
@@ -72,11 +76,12 @@ SET key val NX EX 30   # 不存在才设置 + 30s 过期（分布式锁基础）
 ### 2. List（双端链表）
 
 ```bash
-LPUSH q "task1" "task2"   # 左推
-RPUSH q "task3"            # 右推
-LRANGE q 0 -1             # 查看全部
-RPOP q                     # 右弹
-BLPOP q 5                  # 阻塞弹（5 秒）
+# List 是双端队列：可以从左/右推、从左/右弹，能当消息队列和"最近 N 条"的容器
+LPUSH q "task1" "task2"   # 左推（新任务放队头）
+RPUSH q "task3"            # 右推（新任务放队尾）
+LRANGE q 0 -1             # 查看全部（0 起，-1 是最后一个，切片语法同 Python）
+RPOP q                     # 右弹（取队尾，即最早入队的任务）
+BLPOP q 5                  # 阻塞弹：没有数据就等 5 秒，比反复空转轮询省资源
 LLEN q
 ```
 
@@ -85,10 +90,11 @@ LLEN q
 ### 3. Hash（对象）
 
 ```bash
-HSET user:1 name alice age 30 city beijing
+# Hash = 对象的字段表：一个 key 存一个对象，字段增删改不用整串重写，比把对象存成 String 更省
+HSET user:1 name alice age 30 city beijing   # 一次设多个字段
 HGET user:1 name
-HGETALL user:1
-HINCRBY user:1 age 1
+HGETALL user:1                                # 取全部字段
+HINCRBY user:1 age 1                          # 字段级原子自增
 ```
 
 **用途**：用对象式缓存代替"整个 JSON 反复序列化"。
@@ -96,6 +102,7 @@ HINCRBY user:1 age 1
 ### 4. Set（无序集合）
 
 ```bash
+# Set 是无序且不重复的集合：成员唯一，集合运算（交/并/差）是它最大的价值
 SADD tags "go" "rust" "python"
 SISMEMBER tags "go"
 SMEMBERS tags
@@ -109,12 +116,13 @@ SDIFF   tags1 tags2     # 差集
 ### 5. Sorted Set / ZSET（排行榜杀器）
 
 ```bash
-ZADD lb 100 alice 90 bob 95 carol
-ZREVRANGE lb 0 9 WITHSCORES   # Top 10
+# ZSET = 带分数的有序集合：按 score 排序，排行榜、延迟队列、时间窗查询全靠它
+ZADD lb 100 alice 90 bob 95 carol   # 一次写入多个"成员:分数"
+ZREVRANGE lb 0 9 WITHSCORES   # Top 10：0~9 是排名区间，WITHSCORES 把分数一起带出来
 ZRANK   lb alice               # 名次（升序）
-ZREVRANK lb alice              # 名次（降序）
-ZINCRBY lb 5 alice
-ZRANGEBYSCORE lb 80 100
+ZREVRANK lb alice              # 名次（降序，排行榜用这个）
+ZINCRBY lb 5 alice             # 分数增量——点赞/扣分都这样加
+ZRANGEBYSCORE lb 80 100        # 按分数区间取成员（80~100 分之间的）
 ```
 
 **用途**：排行榜、延迟队列（用时间戳作 score）、按时间窗的最近 N 条。
@@ -168,13 +176,17 @@ XAUTOCLAIM orders grp1 worker2 60000 0
 
 ```python
 # redis-py asyncio 版（xreadgroup 返回 [(stream, [(id, fields), ...]), ...]，无新消息返回空）
+# 下面这段：Stream 消费组的 asyncio 消费循环——长轮询取消息 → 处理 → ACK
 async def consume():
     while True:
+        # ">" 表示只取该组尚未投递过的新消息（不重投 PEL 里的），count 是单次条数上限
         resp = await redis.xreadgroup("grp1", "worker1", {"orders": ">"}, count=10, block=5000)
+        # resp 为空说明 block 时间到了还没消息，继续下一轮循环即可
         for _stream, entries in resp or []:
             for msg_id, data in entries:
                 await handle(data)
                 await redis.xack("orders", "grp1", msg_id)   # 处理完必须 ACK
+                # 至少一次语义：ACK 前崩溃会重投，handle 内部要靠 msg_id 做幂等去重
 ```
 
 ---
@@ -182,8 +194,12 @@ async def consume():
 ## 五、过期与淘汰
 
 ```bash
+# 下面这段：给 key 设过期时间、查剩余寿命、撤销过期
+# EXPIRE 的单位是秒，要更细的粒度用 PEXPIRE（毫秒）
 EXPIRE key 60
+# TTL 返回剩余秒数：-1 表示永不过期，-2 表示 key 已经不存在了
 TTL key
+# PERSIST 撤掉过期设置，key 变成常驻内存
 PERSIST key
 ```
 
@@ -236,6 +252,7 @@ PERSIST key
 ### MULTI / EXEC
 
 ```bash
+# Redis 事务：MULTI 开启"命令排队"，期间输入的命令不执行只入队，EXEC 一次性按序执行
 MULTI
 INCR counter
 INCR counter
@@ -247,6 +264,7 @@ EXEC
 ### WATCH 乐观锁
 
 ```bash
+# WATCH 乐观锁：先"盯着"balance，EXEC 提交时若发现它被别的客户端改过，整组事务返回 nil、不执行
 WATCH balance
 GET balance        # 假设是 100
 MULTI
@@ -257,6 +275,8 @@ EXEC               # 如果中间 balance 被别人改了，EXEC 返回 nil
 ### Lua（原子执行，工程首选）
 
 ```lua
+-- 扣减前先判断余额：KEYS[1] 是传入的键名（balance），ARGV[1] 是传入的参数（要扣的金额 50）
+-- Redis 脚本是原子执行的：读-判断-写之间不会插入其他命令，这是它比 MULTI 事务更可靠的原因
 -- decr_if_enough.lua
 local cur = tonumber(redis.call('GET', KEYS[1]))
 if cur and cur >= tonumber(ARGV[1]) then
@@ -267,6 +287,7 @@ return 0
 ```
 
 ```bash
+# 从命令行执行 Lua 脚本：--eval 后面跟脚本路径，再列 KEYS（balance），逗号后是 ARGV（50）
 redis-cli --eval decr_if_enough.lua balance , 50
 ```
 
@@ -291,16 +312,18 @@ redis-cli --eval decr_if_enough.lua balance , 50
 **Python (redis-py)**：
 
 ```python
+# redis-py asyncio 版：decode_responses=True 让返回值自动解码成 str，省去手动 decode
 import redis.asyncio as redis
 
 r = redis.Redis(host="localhost", port=6379, decode_responses=True)
-await r.set("k", "v", ex=60)
+await r.set("k", "v", ex=60)   # ex 是秒级过期，对应命令行 SETEX
 v = await r.get("k")
 ```
 
 **Node (ioredis)**：
 
 ```ts
+// ioredis：不传参数默认连 localhost:6379；命令与 redis-cli 一一对应，写"EX"和 redis-py 的 ex 等价
 import Redis from "ioredis";
 const r = new Redis();
 await r.set("k", "v", "EX", 60);
@@ -314,15 +337,18 @@ const v = await r.get("k");
 ### 1. 分布式锁（SETNX + 过期 + Lua 释放）
 
 ```python
+# 分布式锁完整套路：加锁带随机 token + 过期时间（防死锁），释放用 Lua 校验 token（防误删别人的锁）
 import uuid
 
 LOCK_KEY = "lock:order:1001"
 
+# 加锁：token 是这把锁的"身份凭证"，nx=True 表示 key 不存在才设置（抢锁），ex 兜底防死锁
 async def acquire(timeout=10):
     token = str(uuid.uuid4())
     ok = await r.set(LOCK_KEY, token, nx=True, ex=timeout)
     return token if ok else None
 
+# 释放锁的 Lua：只有"锁的值还等于我的 token"时才删——判断和删除原子完成，避免删到别人刚拿到的锁
 RELEASE = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
@@ -359,24 +385,25 @@ cache-aside / 穿透 / 雪崩 / 击穿和 Lua 滑窗限流在
 ```lua
 -- KEYS[1] = key, ARGV[1] = capacity, ARGV[2] = rate(per sec), ARGV[3] = now
 local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
-local tokens = tonumber(data[1]) or tonumber(ARGV[1])
-local last = tonumber(data[2]) or tonumber(ARGV[3])
-local delta = (tonumber(ARGV[3]) - last) * tonumber(ARGV[2])
-tokens = math.min(tonumber(ARGV[1]), tokens + delta)
+local tokens = tonumber(data[1]) or tonumber(ARGV[1])  -- 桶里当前令牌：没有记录就用容量满桶起步
+local last = tonumber(data[2]) or tonumber(ARGV[3])     -- 上次刷新时刻：没有记录就从当前时刻开始算
+local delta = (tonumber(ARGV[3]) - last) * tonumber(ARGV[2])  -- 相隔秒数 × 每秒补充速率 = 应补的令牌
+tokens = math.min(tonumber(ARGV[1]), tokens + delta)   -- 补令牌，但封顶在容量上限（桶不会溢出）
 if tokens >= 1 then
-  tokens = tokens - 1
-  redis.call('HMSET', KEYS[1], 'tokens', tokens, 'ts', ARGV[3])
-  redis.call('EXPIRE', KEYS[1], 60)
+  tokens = tokens - 1   -- 放行：取走 1 个令牌
+  redis.call('HMSET', KEYS[1], 'tokens', tokens, 'ts', ARGV[3])  -- 把新状态写回
+  redis.call('EXPIRE', KEYS[1], 60)   -- 闲置的桶 60 秒自动过期，不占内存
   return 1
 else
-  return 0
+  return 0   -- 令牌不足，限流拒绝
 end
 ```
 
 ### 3. 排行榜
 
 ```python
-await r.zincrby("lb:202606", 1, "alice")     # 加分
+# 排行榜三件套：加分、取 Top10、查我的名次
+await r.zincrby("lb:202606", 1, "alice")     # 加分（点赞数 +1，分数即名次依据）
 top10 = await r.zrevrange("lb:202606", 0, 9, withscores=True)
 my_rank = await r.zrevrank("lb:202606", "alice")   # ⚠️ 返回 0-based，展示给用户要 +1
 ```
@@ -384,9 +411,11 @@ my_rank = await r.zrevrank("lb:202606", "alice")   # ⚠️ 返回 0-based，展
 **热门榜要"每分钟更新 + 会降温"**，裸计数不够——用**时间衰减打分**：
 
 ```python
+# 热度衰减打分：越老的推文分越低，让"热门榜"自然降温，而不是老爆款永远霸榜
 import time
 DECAY = 3600   # 热度半衰期尺度（秒），调大变小气
 
+# 公式：(点赞×3 + 评论×5) 按年龄的 1.5 次方衰减——互动越多分越高，时间越久分越低
 def score(likes, comments, created_ts, now=None):
     now = now or time.time()
     age_h = (now - created_ts) / 3600
@@ -403,15 +432,16 @@ mini-twitter 的"热门排行榜（每分钟更新）"。
 ### 4. 延迟队列
 
 ```python
-# 投递：score = 执行时间戳
+# 延迟队列 = ZSET 的 score 存"执行时间戳"：到期前任务安静躺着，worker 只捞 score 已到的
+# 投递：score = 执行时间戳（60 秒后该执行）
 await r.zadd("delayq", {payload: time.time() + 60})
 
-# 消费 worker（轮询）
+# 消费 worker（轮询）：每秒扫一次"已到期"的任务
 while True:
     now = time.time()
     items = await r.zrangebyscore("delayq", 0, now, start=0, num=10)
     for it in items:
-        # 用 ZREM 抢占（多 worker 防重）
+        # 用 ZREM 抢占（多 worker 防重）：ZREM 返回 1 才说明是自己抢到的，再去处理
         if await r.zrem("delayq", it):
             await handle(it)
     await asyncio.sleep(1)
@@ -420,6 +450,8 @@ while True:
 ### 5. 短链
 
 ```python
+# 短链生成：对原始 URL 取 md5 的前 6 字节，base64 编成短码当 key，映射存进 Redis
+# 同一条 URL 永远得到同一个短码（幂等），碰撞概率在这个长度下可以忽略
 import hashlib, base64
 
 async def shorten(url):
@@ -443,16 +475,18 @@ async def shorten(url):
 **生产答案是混合（推拉结合）**：
 
 ```python
+# 混合推拉的时间线实现：普通用户走写扩散（发推时进粉丝收件箱），大 V 走读扩散（读时现拉）
 # 普通用户：写扩散，推给粉丝收件箱
 async def fanout(tweet_id, ts):
+    # sscan_iter 增量遍历粉丝集合（粉丝量大时比 SMEMBERS 一次性拉完省内存）
     async for uid in r.sscan_iter(f"followers:{author_id}"):
         await r.zadd(f"inbox:{uid.decode()}", {str(tweet_id): ts})
         await r.zremrangebyrank(f"inbox:{uid.decode()}", 0, -1001)  # 收件箱只留最近 1000 条
 
 # 大 V（粉丝 > 10 万）：不推，读时现拉（读扩散兜底）
 async def get_timeline(uid):
-    inbox = await r.zrevrange(f"inbox:{uid}", 0, 20)          # 推的部分
-    bigv  = await r.smembers(f"following_bigv:{uid}")         # 拉的部分
+    inbox = await r.zrevrange(f"inbox:{uid}", 0, 20)          # 推的部分：自己收件箱的最新 20 条
+    bigv  = await r.smembers(f"following_bigv:{uid}")         # 拉的部分：我关注的大 V 名单
     live  = await merge_and_sort(inbox, fetch_posts(bigv))    # 合并按时间倒序
     return live
 ```

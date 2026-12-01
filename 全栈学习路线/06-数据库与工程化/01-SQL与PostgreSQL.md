@@ -61,6 +61,8 @@ updated: 2026-12-01
 ## 三、安装 PostgreSQL（Docker 方式）
 
 ```bash
+# Docker 起一个 PostgreSQL 18 容器：-d 后台运行，-e 设置环境变量（账号/密码/库名），-p 映射端口，-v 挂数据卷（数据落在卷里，容器删了也不丢）
+# POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB 是 postgres 官方镜像认的环境变量名，写错了镜像会直接拒绝启动
 docker run -d --name pg \
   -e POSTGRES_PASSWORD=devpass \
   -e POSTGRES_USER=dev \
@@ -73,6 +75,8 @@ docker run -d --name pg \
 进容器执行 psql：
 
 ```bash
+# 进容器跑 psql 客户端：-U 指定用户，-d 指定库，连上就能敲 SQL
+# -i 保持标准输入（不然敲的 SQL 传不进去），-t 分配伪终端（不然 psql 的输出会带一堆回车符）
 docker exec -it pg psql -U dev -d playground
 ```
 
@@ -124,14 +128,19 @@ docker exec -it pg psql -U dev -d playground
 ## 五、DDL：建表改表
 
 ```sql
--- 建表
+-- 建表：把约束直接写在表定义里，由数据库替你把关——比只在应用层校验更可靠
 CREATE TABLE users (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  -- UUID 主键：全局唯一，分布式/多库环境下不会像自增 id 那样冲突
   email       text NOT NULL UNIQUE,
+  -- UNIQUE 约束：全表唯一，重复插入直接报错
   username    text NOT NULL UNIQUE,
+  -- 存哈希值不是明文，PG 管不了这个，得靠应用层遵守
   password    text NOT NULL,
+  -- CHECK 约束：age 必须落在 0~150，不满足就拒绝写入
   age         integer CHECK (age >= 0 AND age < 150),
   is_active   boolean NOT NULL DEFAULT true,
+  -- DEFAULT：插入时不填这个字段，自动补默认值
   metadata    jsonb NOT NULL DEFAULT '{}'::jsonb,
   tags        text[] NOT NULL DEFAULT '{}',
   created_at  timestamptz NOT NULL DEFAULT now()
@@ -154,8 +163,11 @@ DROP TABLE IF EXISTS users CASCADE;
 **主外键示例**：
 
 ```sql
+-- 建表：帖子表，演示外键和 ON DELETE CASCADE——作者被删，帖子跟着一起删
 CREATE TABLE posts (
+  -- bigserial：自增主键，比 uuid 小得多，外键索引它更快
   id         bigserial PRIMARY KEY,
+  -- 外键：author_id 必须对应 users 里真实存在的行；ON DELETE CASCADE 决定父行没了子行怎么办
   author_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title      text NOT NULL,
   body       text NOT NULL,
@@ -170,26 +182,28 @@ CREATE TABLE posts (
 ## 六、DML：增删改
 
 ```sql
--- 插入
+-- 下面这段：DML 三件套——INSERT 插入（含多行与 RETURNING）、UPDATE / DELETE 的 WHERE 必写、以及 UPSERT 的"有就改、没有就插"
+-- 插入：一次插一行，列出要赋值的列，VALUES 给对应值
 INSERT INTO users (email, username, password)
 VALUES ('a@x.com', 'alice', 'hashed');
 
--- 一次插多行
+-- 一次插多行：VALUES 里每行逗号分隔，比多次 INSERT 省往返开销
 INSERT INTO users (email, username, password) VALUES
   ('b@x.com', 'bob',   'h'),
   ('c@x.com', 'carol', 'h')
-RETURNING id, username;   -- 返回插入后的字段
+RETURNING id, username;   -- 返回插入后的字段（注意：它只返回本条 INSERT 的结果，不是全表）
 
--- 更新
+-- 更新：SET 写"新值"，WHERE 圈定改哪些行——忘了 WHERE 就是全表改，生产事故
 UPDATE users SET is_active = false WHERE email = 'a@x.com';
 
--- 删除
+-- 删除：同样必须有 WHERE，这条删的是"一年前注册的用户"
 DELETE FROM users WHERE created_at < now() - interval '1 year';
 
--- UPSERT（关键技能）
+-- UPSERT（关键技能）：插入前先按 email 查重，冲突时转成更新，等价于"有就改、没有就插"
 INSERT INTO users (email, username, password)
 VALUES ('a@x.com', 'alice', 'h')
 ON CONFLICT (email) DO UPDATE
+  -- EXCLUDED 指"冲突时试图插入的那一行新值"，用它把新值写进已存在的行
   SET username = EXCLUDED.username,
       password = EXCLUDED.password;
 ```
@@ -201,6 +215,7 @@ ON CONFLICT (email) DO UPDATE
 一行行 INSERT 造不出测试数据。PG 内置集合生成函数，秒级灌百万行：
 
 ```sql
+-- 以下整块：批量造数的标准流程——建表 → 灌用户 → 灌帖子 → 灌评论 → 刷新统计，一个都不能少
 -- 评论表（第 02 篇调优案例要用，先建好）
 CREATE TABLE comments (
   id         bigserial PRIMARY KEY,
@@ -211,11 +226,14 @@ CREATE TABLE comments (
 );
 
 -- 500 个用户（uuid 直接生成，密码是假哈希）
+-- generate_series(1, 500) 生成 1..500 的数字序列 i，配合 SELECT 一次性插入 500 行，不用写循环
 INSERT INTO users (email, username, password)
 SELECT 'u' || i || '@x.com', 'user' || i, 'fakehash'
 FROM generate_series(1, 500) i;
 
 -- 5 万篇推文：作者随机、时间随机散布在最近一年
+-- (SELECT id FROM users ORDER BY random() LIMIT 1) 每次从 users 里随机挑一个作者；
+-- make_interval(days => ...) 把随机天数转成时间间隔，从 now() 往回推，模拟真实时间分布
 INSERT INTO posts (author_id, title, body, created_at)
 SELECT (SELECT id FROM users ORDER BY random() LIMIT 1),
        'post ' || g.g, md5(g.g::text),
@@ -223,6 +241,7 @@ SELECT (SELECT id FROM users ORDER BY random() LIMIT 1),
 FROM generate_series(1, 50000) AS g(g);
 
 -- 500 万评论：post_id 故意让分布不均（模拟热点文章）
+-- 每条评论的作者、所属帖子、时间全部随机生成——分布不均才像真实数据，索引和 EXPLAIN 实验才有意义
 INSERT INTO comments (post_id, author_id, body, created_at)
 SELECT (SELECT id FROM posts ORDER BY random() LIMIT 1),
        (SELECT id FROM users ORDER BY random() LIMIT 1),
@@ -242,6 +261,7 @@ ANALYZE;
 ## 七、DQL：查询
 
 ```sql
+-- 基础查询骨架：WHERE 过滤 → ORDER BY 排序 → LIMIT 限量。OFFSET 40 表示跳过前 40 行取 20 行（下节讲它的坑）
 SELECT id, username, created_at
 FROM users
 WHERE is_active = true
@@ -268,12 +288,14 @@ LIMIT 20 OFFSET 40;
 最后一行的排序键，下一页从它继续：
 
 ```sql
--- 第一页
+-- 第一页：正常取最新 20 条（倒序：created_at 降序、id 降序做 tie-break，时间相同时顺序也稳定）
 SELECT id, title, created_at FROM posts
 ORDER BY created_at DESC, id DESC
 LIMIT 20;
 
 -- 下一页：把上一页最后一行的 (created_at, id) 传回来
+-- 元组比较 (created_at, id) < ($1, $2)：两列按字典序整体比较，等价于"created_at 更小，或相等时 id 更小"，
+-- 直接命中索引定位，数据库不用再"先数过前面所有行"
 SELECT id, title, created_at FROM posts
 WHERE (created_at, id) < ($1, $2)      -- 行比较，PG 支持元组 <
 ORDER BY created_at DESC, id DESC
@@ -288,15 +310,16 @@ API 上把 `$1,$2` 编码成不透明 `cursor` 返回给前端——04 篇 ORM �
 ## 八、聚合与分组
 
 ```sql
+-- 按天统计近 30 天发帖：date_trunc 把时间戳截断到天，count 聚合，HAVING 过滤"行数不够的天"
 SELECT
   date_trunc('day', created_at) AS day,
   count(*)            AS total,
-  count(DISTINCT author_id) AS authors,
+  count(DISTINCT author_id) AS authors,   -- DISTINCT：去重后再数作者数
   avg(length(body))   AS avg_len
 FROM posts
 WHERE created_at > now() - interval '30 days'
 GROUP BY day
-HAVING count(*) > 10
+HAVING count(*) > 10   -- WHERE 先筛行、再分组，HAVING 在分组后按"组的结果"过滤
 ORDER BY day;
 ```
 
@@ -318,7 +341,7 @@ SELF  JOIN  ：自己 join 自己（树形结构、上下级）
 ```
 
 ```sql
--- 下面三段示例用的辅助表，先建好造点数据
+-- 下面三段示例用的辅助表，先建好造点数据（employees 自引用上级关系，categories 是树，exam 是成绩表）
 CREATE TABLE employees (id int PRIMARY KEY, name text, manager_id int REFERENCES employees(id));
 INSERT INTO employees VALUES (1,'ceo',NULL),(2,'cto',1),(3,'dev',2),(4,'dev',2);
 
@@ -331,18 +354,19 @@ INSERT INTO exam VALUES ('a',1,90,'2026-01-01'),('b',1,90,'2026-01-02'),
 ```
 
 ```sql
--- INNER：只要双方都有
+-- 下面这段：三种 JOIN 的对照——INNER 只留交集、LEFT 保留左表全部、LEFT + count 演示"没文章的人也能算进统计"
+-- INNER：只要双方都有——用户有文章、文章有作者才出现在结果里
 SELECT u.username, p.title
 FROM users u
 JOIN posts p ON p.author_id = u.id;
 
--- LEFT：用户即便没文章也保留
+-- LEFT：用户即便没文章也保留，没文章的人 count(p.id) 得到 0（p.id 为 NULL，count 不计 NULL）
 SELECT u.username, count(p.id) AS post_count
 FROM users u
 LEFT JOIN posts p ON p.author_id = u.id
 GROUP BY u.id;
 
--- SELF JOIN：员工 + 上级
+-- SELF JOIN：同一张表起两个别名，把"每个员工"和"他的上级"拼到一行（自引用表查询的标准姿势）
 SELECT e.name, m.name AS manager
 FROM employees e
 LEFT JOIN employees m ON m.id = e.manager_id;
@@ -355,6 +379,8 @@ LEFT JOIN employees m ON m.id = e.manager_id;
 **子查询 + EXISTS**：
 
 ```sql
+-- EXISTS：外层每取一个用户，就去子查询里判断"有没有他一天内发的文章"，有则保留该用户
+-- 子查询里 SELECT 1 是惯例——只关心"有没有行"，不关心内容，写 1 最省
 SELECT username FROM users u
 WHERE EXISTS (
   SELECT 1 FROM posts p
@@ -365,12 +391,15 @@ WHERE EXISTS (
 **CTE（推荐替代多层子查询，可读性飞起）**：
 
 ```sql
+-- CTE：先用 WITH 给中间结果起名（active_users / recent_posts），主查询像引用普通表一样引用它们
+-- 等价于把多层子查询拆成"写下来、再拼装"，可读性远好于嵌套
 WITH active_users AS (
   SELECT id FROM users WHERE is_active
 ),
 recent_posts AS (
   SELECT * FROM posts WHERE created_at > now() - interval '7 days'
 )
+-- 主查询：活跃用户 LEFT JOIN 近 7 天文章，统计每人发帖数（没发帖的活跃用户也会保留）
 SELECT u.id, count(p.id)
 FROM active_users u
 LEFT JOIN recent_posts p ON p.author_id = u.id
@@ -380,26 +409,35 @@ GROUP BY u.id;
 **递归 CTE**（树/图结构）：
 
 ```sql
+-- 递归 CTE 两段式：锚点选"根节点"，递归体每轮把上轮结果的子节点接进来，直到没有子节点
 WITH RECURSIVE tree AS (
+  -- 锚点：parent_id IS NULL 的就是树的根，深度记 1
   SELECT id, parent_id, name, 1 AS depth FROM categories WHERE parent_id IS NULL
   UNION ALL
+  -- 递归体：拿上一轮的树节点 tree，去 categories 里找它的子节点（c.parent_id = t.id），深度 +1
   SELECT c.id, c.parent_id, c.name, t.depth + 1
   FROM categories c JOIN tree t ON c.parent_id = t.id
 )
-SELECT * FROM tree ORDER BY depth, name;
+SELECT * FROM tree ORDER BY depth, name;   -- 按深度逐层展开，就是整棵树的层级结构
 ```
 
 **窗口函数**（"分组但不合并行"）：
 
 ```sql
+-- 窗口函数：OVER 里定义"窗口"（按班级分区、按分数/日期排序），行本身全部保留，只是每行多算一个值
 SELECT
   username,
   score,
+  -- ROW_NUMBER：每个班级内按分数降序编号，1,2,3,4——同分也强行错开，适合做唯一排序键
   ROW_NUMBER()  OVER (PARTITION BY class ORDER BY score DESC) AS rn,
+  -- RANK：同分同名次，但下一名跳号（1,2,2,4）
   RANK()        OVER (PARTITION BY class ORDER BY score DESC) AS rk,
+  -- DENSE_RANK：同分同名次但不跳号（1,2,2,3）
   DENSE_RANK()  OVER (PARTITION BY class ORDER BY score DESC) AS drk,
+  -- LAG/LEAD：取本行之前/之后第 1 行的分数，做"环比"用；PARTITION+ORDER 决定"前后"是按什么排的
   LAG(score, 1) OVER (PARTITION BY class ORDER BY date)       AS prev,
   LEAD(score,1) OVER (PARTITION BY class ORDER BY date)       AS next,
+  -- 无 ORDER 的 OVER：对整个班级求总分，每行都带上自己班级的总分（行不合并）
   SUM(score)    OVER (PARTITION BY class)                     AS class_total
 FROM exam;
 ```
@@ -417,15 +455,20 @@ FROM exam;
 ## 十一、jsonb 与数组
 
 ```sql
+-- jsonb 查询三件套：@> 包含判断、-> 取字段、路径查询
+-- @>：metadata 里是否"包含"指定的键值对，能走 GIN 索引，是 jsonb 过滤的主力
 -- 包含
 SELECT * FROM users WHERE metadata @> '{"vip": true}';
 
+-- 取值：-> 返回 jsonb（还是 JSON），->> 返回 text（真正的字符串值，比较/拼接用 ->>）
 -- 取值
 SELECT metadata->'addr'->>'city' FROM users;
 
+-- 路径查询：SQL/JSON 路径表达式，$.tags[*] 取出所有 tags 元素（返回多个行，要配合 unnest 处理）
 -- 路径查询
 SELECT jsonb_path_query(metadata, '$.tags[*]') FROM users;
 
+-- 数组：ANY 判断"元素是否在数组里"，&& 判断"两个数组交集是否非空"
 -- 数组
 SELECT * FROM users WHERE 'admin' = ANY(tags);
 SELECT * FROM users WHERE tags && ARRAY['admin','vip'];   -- 交集非空
@@ -434,12 +477,12 @@ SELECT * FROM users WHERE tags && ARRAY['admin','vip'];   -- 交集非空
 **unnest：把数组炸成行**——话题热榜、标签统计全靠它：
 
 ```sql
--- posts 加个标签数组列
+-- posts 加个标签数组列，给部分文章打上不同标签（模拟真实数据的标签分布）
 ALTER TABLE posts ADD COLUMN tags text[] DEFAULT '{}';
 UPDATE posts SET tags = ARRAY['python','ai'] WHERE id % 7 = 0;
 UPDATE posts SET tags = ARRAY['js','react']  WHERE id % 5 = 0;
 
--- 话题排行：一行多标签 → 炸开成多行再 GROUP BY
+-- 话题排行：一行多标签 → 用 unnest 炸开成多行（每个标签一行）→ 再 GROUP BY 统计
 SELECT t.tag, count(*) AS cnt
 FROM posts p, unnest(p.tags) AS t(tag)
 GROUP BY t.tag
@@ -454,12 +497,14 @@ mini-twitter 的 #话题榜 就是这个查询加时间窗（`WHERE created_at >
 ## 十二、视图与物化视图
 
 ```sql
+-- 视图：每次查都实时重算，看到的永远是源表最新数据；适合复用一段固定查询
 -- 视图：每次查实时计算
 CREATE VIEW v_active_user_post AS
 SELECT u.id, u.username, count(p.id) AS posts
 FROM users u LEFT JOIN posts p ON p.author_id = u.id
 WHERE u.is_active GROUP BY u.id;
 
+-- 物化视图：结果实际存盘，查它不重算（快），但数据会过时，要手动 REFRESH 才更新
 -- 物化视图：结果存盘，要手动 REFRESH，适合慢报表
 CREATE MATERIALIZED VIEW mv_daily_stats AS
 SELECT date_trunc('day', created_at) AS d, count(*) FROM posts GROUP BY 1;

@@ -75,6 +75,7 @@ Renderer（渲染器：react-dom / react-native）
 JSX 不是 React 语法，是 Babel/SWC 把它编译成函数调用：
 
 ```tsx
+// 下面这段：JSX 编译前后的对照——左边是 JSX，右边是编译出来的 createElement 调用
 const el = <div id="x">hi <b>!</b></div>
 // 等价于
 const el = React.createElement('div', { id: 'x' }, 'hi ', React.createElement('b', null, '!'))
@@ -84,6 +85,9 @@ const el = React.createElement('div', { id: 'x' }, 'hi ', React.createElement('b
 
 ```ts
 // src/mini-react.ts
+// 本块是 mini-react 的起点：把 JSX 编译产物（createElement 调用）变成一棵"虚拟 DOM 对象树"。
+// 学员视角：这棵 Element Tree 就是 React 里"虚拟 DOM"的完整含义——它只是普通 JS 对象，
+// 还没碰真实 DOM；后面所有 Fiber、diff、commit 都是在围绕这棵树做文章。
 
 // Props 约定：所有属性 + children 数组。
 // children 是「函数式组件里 props.children」的来源 —— 后面 render 时子元素全从这里拿。
@@ -138,6 +142,7 @@ export default { createElement }
 让 Vite/TS 用我们的版本：
 
 ```jsonc
+// 下面这段：tsconfig 里把 JSX 工厂指向我们自己的 createElement
 // tsconfig.json
 { "compilerOptions": {
   "jsx": "react",
@@ -146,6 +151,7 @@ export default { createElement }
 ```
 
 ```tsx
+// 下面这段：入口验证——用我们自己的 createElement 编译 JSX，console 打出 Element Tree
 // main.tsx
 /** @jsx MiniReact.createElement */
 import MiniReact from './mini-react'
@@ -160,6 +166,7 @@ console.log(el)
 ## 四、第 2 步：Element → DOM（递归版，演示问题）
 
 ```ts
+// 下面这段：递归版渲染——把 Element 树转成真实 DOM，用来暴露"递归停不下来"的问题
 // 起名 renderRecursive：§十 的对外 API 也叫 render，同名会撞车——先给递归版让路
 function renderRecursive(el: Element, container: HTMLElement) {
   const dom: any = el.type === 'TEXT_ELEMENT'
@@ -190,6 +197,9 @@ function renderRecursive(el: Element, container: HTMLElement) {
 把递归的"调用栈"，**改成可遍历的链表**。每个 Fiber 节点长这样：
 
 ```ts
+// 本块定义 Fiber 节点结构——就是 React 源码里 Fiber 的乞丐版。
+// 核心思想：把「递归的调用栈」换成「可以中断、可以逐节点复用的链表节点」。
+// 后面所有调度逻辑（workLoop / performUnitOfWork / commit）都是围绕这几个字段展开的。
 type Fiber = {
   // ─── 描述「这个节点是什么」───
   type: string | Function
@@ -283,6 +293,9 @@ current ──┐         wipRoot ──┐
 浏览器每帧大概 16.6ms。React 的承诺：**渲染可以中断，让浏览器先处理用户输入**。
 
 ```ts
+// 下面这段：可中断调度的核心——workLoop 每帧干一点，时间不够就让出主线程
+// 本块是"可中断渲染"的乞丐版实现，对应 React 源码里的 Scheduler：
+// 真 React 用 MessageChannel 自造调度器，这里借 requestIdleCallback 演示"空闲时干活、忙了让路"
 // ── 调度状态 ──
 let nextUnitOfWork: Fiber | null = null
 // 「下一个要处理的工作单元」。performUnitOfWork 处理完当前节点后返回它，
@@ -300,6 +313,8 @@ let currentRoot: Fiber | null = null
 let deletions: Fiber[] = []
 // 第 10 篇：diff 判出来「要删掉」的旧 Fiber 队列，commit 时统一处理。
 
+// workLoop 是调度核心：每一帧被 requestIdleCallback 唤醒，
+// 在剩余空闲时间里尽可能多地处理工作单元，时间不够就主动让出主线程。
 function workLoop(deadline: IdleDeadline) {
   let shouldYield = false
 
@@ -335,6 +350,9 @@ requestIdleCallback(workLoop)
 ## 八、performUnitOfWork：一次干一点活
 
 ```ts
+// 本块是 reconciler 的乞丐版（对应 React 源码的 beginWork + completeWork 合体）：
+// 处理一个 fiber = 为它创建/更新 DOM，并把子 Element 变成 fiber 链表。
+// 精髓在返回值：不递归调用自己，而是返回「下一个要处理的 fiber」，让递归变成可中断的迭代。
 function performUnitOfWork(fiber: Fiber): Fiber | null {
   // 1. 给当前 fiber 创建 DOM（先不挂载到页面）
   if (!fiber.dom) fiber.dom = createDom(fiber)
@@ -382,6 +400,9 @@ function updateDom(dom: any, prev: Props, next: Props) {
   })
 }
 
+// 把子 Element 数组"翻译"成 Fiber 链表：
+// 每个新 fiber 先默认打 PLACEMENT（v1 不做 diff，这就是 §十"叠 DOM"现象的由来），
+// 用 prevSibling 逐个串接，第一个子节点挂到 wipFiber.child，其余挂到上一个兄弟的 sibling
 function reconcileChildren(wipFiber: Fiber, children: Element[]) {
   let prevSibling: Fiber | null = null
   children.forEach((child, i) => {
@@ -411,11 +432,16 @@ function reconcileChildren(wipFiber: Fiber, children: Element[]) {
 构建完整棵 wip 后，**一次同步**地把 DOM 全挂上去：
 
 ```ts
+// 下面这段：commit 阶段——整棵 wip 树建完后，一次性把 DOM 全挂上去
+// 构建完整棵 wip 树之后的提交：对应 React 源码的 commit 阶段。
+// 渲染阶段只"标"变更（effectTag），到这里才真正碰真实 DOM——一次性刷完，用户看到无闪烁更新
 function commitRoot() {
   commitWork(wipRoot!.child)
   wipRoot = null
 }
 
+// 逐个 fiber 提交挂载。关键细节：函数组件自身没有 DOM（dom 为 null），
+// 所以要先顺着 parent 向上找到第一个有 dom 的祖先，才能决定把子节点挂到哪
 function commitWork(fiber: Fiber | null) {
   if (!fiber) return
   let parentFiber = fiber.parent
@@ -437,6 +463,9 @@ function commitWork(fiber: Fiber | null) {
 ## 十、对外 API：render
 
 ```ts
+// 下面这段：对外入口 render——把根 Element 包进 HOST_ROOT fiber，让 workLoop 开工
+// 对外入口（对应 React 的 createRoot(...).render）：把根 Element 包进一个 HOST_ROOT fiber，
+// 让 workLoop 从它开始逐个节点构建整棵 wip 树
 function render(el: Element, container: HTMLElement) {
   wipRoot = {
     type: 'HOST_ROOT' as any,
@@ -453,9 +482,12 @@ export default { createElement, render }
 跑 demo（计数器先用回调写死，下周再实现 hooks）：
 
 ```tsx
+// 下面这段：计数器 demo——v1 没有 hooks，用手动 rerender 模拟状态更新
 /** @jsx MiniReact.createElement */
 import MiniReact from './mini-react'
 
+// demo：v1 还没有 hooks，计数器用"手动 rerender"模拟状态更新——
+// 每次点 +1 都整棵 Element Tree 重造、整棵 Fiber 树重建，这正是 v1"叠 DOM"现象的根源（v2 用 diff 修复）
 const container = document.getElementById('app')!
 let n = 0
 function rerender() {
@@ -485,6 +517,7 @@ rerender()
 练习：在纸上画下面这棵树的 Fiber 结构（含 child/sibling/return 三个指针），并写出 `performUnitOfWork` 的访问顺序：
 
 ```tsx
+// 下面这段：画图练习用的 JSX 树——自己画出对应的 Fiber 三指针结构
 <App>
   <Header>
     <Logo/>

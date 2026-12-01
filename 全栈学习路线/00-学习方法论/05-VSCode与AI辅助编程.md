@@ -52,6 +52,7 @@ updated: 2026-11-23
 装完后打开终端：
 
 ```bash
+# 下面这段：用 VSCode 打开当前目录——. 代表"当前目录"，最常用的打开项目方式
 code .
 ```
 
@@ -361,7 +362,9 @@ code .
 通常是换行符问题（Win 的 CRLF vs Linux 的 LF）：
 
 ```bash
+# 下面这段：只在 Windows 上把换行符统一成 LF——macOS/Linux 本来就是 LF，别照抄
 git config --global core.autocrlf input
+# input = 提交时转成 LF，检出时不转换，这是跨平台协作最稳的设置
 ```
 
 ### AI 给的代码跑不通

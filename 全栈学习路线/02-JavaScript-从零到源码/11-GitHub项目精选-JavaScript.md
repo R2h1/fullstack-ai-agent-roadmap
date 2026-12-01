@@ -311,6 +311,8 @@ updated: 2026-11-26
 
 ### Day 2：浏览整体结构
 ```bash
+# 下面这段：把 lodash 仓库克隆到本地并进入目录——Day 2 的第一步，先拿到源码再谈怎么读
+# clone 只拉一次默认分支，仓库大可用 --depth 1 拿浅历史
 git clone https://github.com/lodash/lodash
 cd lodash
 ls

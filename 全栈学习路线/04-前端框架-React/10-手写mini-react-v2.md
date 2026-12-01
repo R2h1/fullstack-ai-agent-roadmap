@@ -45,11 +45,18 @@ updated: 2026-11-28
 ### 数据结构
 
 ```ts
+// 下面这段：Hook 的数据结构与两个全局变量——hook 的顺序就是它的身份
+// Hook 就是挂在函数组件 fiber 上的"状态格子"：state 存当前值，queue 存排队中的 setState。
+// 对应 React 源码：每个 hook 相当于 ReactFiberHooks.js 里 memoizedState 链表的一个节点，
+// queue 对应 dispatchSetState 时挂的回调队列——"函数式更新"靠的就是它
 type Hook<T = any> = {
   state: T
   queue: Array<(prev: T) => T>   // 待消费的 setState
 }
 
+// wipFiber / hookIndex 是"当前正在渲染的组件 + 下一个要填的 hook 槽位"。
+// 这就是 Hook 三铁律的实现根源：React 完全靠这两个全局变量按调用顺序对号入座，
+// 一旦条件调用导致顺序错位，拿到的就全是别的 hook 的状态
 let wipFiber: Fiber | null = null
 let hookIndex = 0
 ```
@@ -57,6 +64,9 @@ let hookIndex = 0
 ### 处理函数组件
 
 ```ts
+// 下面这段：performUnitOfWork 按 fiber 类型分流——函数组件走 hooks，宿主组件走 DOM
+// 相比 v1，performUnitOfWork 多了分支判断：函数组件走 hooks 渲染，宿主组件走 DOM 创建。
+// 对应 React 源码的 beginWork——真实 React 也是按 fiber 的 tag（HostComponent / FunctionComponent）分流
 function performUnitOfWork(fiber: Fiber): Fiber | null {
   if (typeof fiber.type === 'function') {
     updateFunctionComponent(fiber)
@@ -66,7 +76,11 @@ function performUnitOfWork(fiber: Fiber): Fiber | null {
   // ...child/sibling/parent 同上周
 }
 
+// 渲染一个函数组件的完整流程（对应 React 源码的 renderWithHooks）：
+// 重置 hook 计数 → 重建 hooks 数组 → 调一次组件函数拿到新 Element → 调和子节点
 function updateFunctionComponent(fiber: Fiber) {
+  // 每次渲染从 0 重新数 hook 调用顺序；hooks 数组先清空重建，
+  // 旧值并不丢——由 useState 内部从 alternate（上一次的 fiber）取回
   wipFiber = fiber
   hookIndex = 0
   wipFiber.hooks = []
@@ -78,7 +92,12 @@ function updateFunctionComponent(fiber: Fiber) {
 ### useState 本体
 
 ```ts
+// 下面这段：useState 本体——取旧值、消费队列、返回 state 与 setter
+// useState 本体——mini-react 的"灵魂函数"，对应 React 源码 ReactFiberHooks.js 的
+// useState + dispatchSetState。三件事：取旧值、消费队列、返回 state + setter
 export function useState<T>(initial: T): [T, (a: T | ((p: T) => T)) => void] {
+  // 旧 hook 只能从 alternate（上一次渲染的同位置 fiber）里拿——这就是双缓冲在 hooks 上的体现：
+  // 新 fiber 上新建 hook，但旧 state 和排队的 actions 都从旧 fiber 继承
   const oldHook = wipFiber!.alternate?.hooks?.[hookIndex] as Hook<T> | undefined
   const hook: Hook<T> = {
     state: oldHook ? oldHook.state : initial,
@@ -86,13 +105,20 @@ export function useState<T>(initial: T): [T, (a: T | ((p: T) => T)) => void] {
   }
 
   // 消费上一次累计的 setState
+  // 把队列里的更新函数逐个应用到 state 上。
+  // 这就是"函数式更新"的实现——多次 setState 排队，一次渲染里全部结算，天然批量更新
   const actions = oldHook?.queue ?? []
   actions.forEach(a => { hook.state = a(hook.state) })
 
+  // setState 本体：它不直接改 state，只把"动作"推进队列，然后重新挂一棵 wip 树让 workLoop 跑。
+  // 对应 React 源码的 dispatchSetState：排队 + 调度更新，而不是立即渲染
   const setState = (action: T | ((p: T) => T)) => {
+    // 统一成函数形式：传值就包一层恒等函数，传函数就直接用——两种写法进同一个队列
     const fn = (typeof action === 'function' ? action : (() => action)) as (p: T) => T
     hook.queue.push(fn)
     // 触发重新渲染：从根上重建 wip 树
+    // 注意 wipRoot 直接复制 currentRoot 的结构并互设 alternate——旧树成为新树的对照，
+    // diff 才能认出"同一个位置、同类型、复用 DOM"，这正是 v1「叠 DOM」的正解
     wipRoot = {
       ...currentRoot!,
       alternate: currentRoot,
@@ -101,6 +127,7 @@ export function useState<T>(initial: T): [T, (a: T | ((p: T) => T)) => void] {
     deletions = []
   }
 
+  // 注册进当前组件的 hooks 数组并让计数前进——顺序即身份，对应 Hook 三铁律
   wipFiber!.hooks!.push(hook)
   hookIndex++
   return [hook.state, setState]
@@ -117,6 +144,9 @@ export function useState<T>(initial: T): [T, (a: T | ((p: T) => T)) => void] {
 ## 二、第 8 步：实现 useEffect
 
 ```ts
+// 下面这段：useEffect 的数据结构——create 是副作用，destroy 是清理函数
+// EffectHook 的结构：create 是副作用本体，destroy 是清理函数，deps 是依赖数组，
+// next 留作链表指针（教学版用数组存储，先不启用链表）
 type EffectHook = {
   tag: 'effect'
   create: () => (() => void) | void
@@ -129,13 +159,20 @@ type EffectHook = {
 简化版（v2 教学版）：
 
 ```ts
+// 下面这段：useEffect 的教学版——依赖比较决定要不要重跑，destroy 靠 oldHook 传下来
+// useEffect 的教学版（对应 React 源码 useEffect 的依赖比较逻辑）：
+// changed 的判定就是"依赖数组语义"的实现——首次渲染、没写依赖、或任一依赖 Object.is 变化，都要重跑
 export function useEffect(create: () => any, deps?: any[]) {
   const oldHook = wipFiber!.alternate?.hooks?.[hookIndex] as any
   const changed = !oldHook
     || !deps
+    // 逐个比对新旧依赖：Object.is 逐项相同才算没变；任一项变了就标记重跑
     || deps.some((d, i) => !Object.is(d, oldHook.deps[i]))
 
+  // destroy 从上一次渲染的 hook 带过来——这是"清理函数永远存在"的实现：
+  // 下一次 effect 执行前先调上次的 destroy，清理函数不会因为重渲染而丢失
   const hook = { tag: 'effect', create, deps, destroy: oldHook?.destroy }
+  // changed 才把 effect 排进本次 commit 后的执行队列；没变的 effect 不重复跑
   if (changed) wipFiber!.effects = [...(wipFiber!.effects ?? []), hook]
   wipFiber!.hooks!.push(hook)
   hookIndex++
@@ -145,6 +182,9 @@ export function useEffect(create: () => any, deps?: any[]) {
 在 `commitRoot` 之后跑：
 
 ```ts
+// 下面这段：commitRoot 完整版——先删、再挂/改、最后跑 effect，顺序不能乱
+// commitRoot 的完整版：对应 React 源码的 commitRoot——先删、再挂/改、最后跑 effect，
+// 顺序不能乱：先执行删除操作，才能保证被删节点的清理和挂载互不冲突
 function commitRoot() {
   deletions.forEach(commitWork)
   deletions = []              // ⚠️ 必须清空！DELETION 的 fiber 上留着 effectTag，
@@ -153,10 +193,14 @@ function commitRoot() {
   commitWork(wipRoot!.child)
   // 跑 effects
   runEffects(wipRoot!)
+  // 切换"当前树"：wip 成为屏幕上的树，下一次 setState 会以它为 alternate 做 diff。
+  // 对应 React 源码 commitRoot 末尾对 current 与 workInProgress 的交换
   currentRoot = wipRoot
   wipRoot = null
 }
 
+// 遍历整棵新树，执行收集到的 effects：先清上一轮，再跑这一轮。
+// 对应 React 源码的 commitPassiveEffects——真实 React 是异步批量跑，这里教学版同步跑
 function runEffects(fiber: Fiber | null) {
   if (!fiber) return
   fiber.effects?.forEach(e => {
@@ -177,22 +221,30 @@ function runEffects(fiber: Fiber | null) {
 上周 reconcileChildren 一律标 PLACEMENT——更新和删除都没处理。补上。
 
 ```ts
+// 下面这段：按下标 diff 的教学版——双指针遍历新旧子节点链，分三支处理
+// 按下标 diff 的教学版：双指针同步遍历新旧子节点链，逐对判断。
+// 对应 React 源码 ReactChildFiber.js 的调和逻辑——真 React 是递归版本，这里用 while 循环写清楚三分支
 function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
+  // oldFiber 来自 alternate（上一棵树）——diff 必须有对照，没有对照就只能全部新建
   let oldFiber: Fiber | null = wipFiber.alternate?.child ?? null
   let prevSibling: Fiber | null = null
   let i = 0
 
+  // 循环到「新子节点用完」且「旧子节点也遍历完」为止：多出的新项要建，多出的旧项要删
   while (i < elements.length || oldFiber) {
     const el = elements[i]
     let newFiber: Fiber | null = null
+    // sameType：同一位置新旧节点类型相同 → 可以复用 DOM，只更新属性
     const sameType = !!oldFiber && !!el && oldFiber.type === el.type
 
     if (sameType) {                          // UPDATE：复用 dom，换 props
       newFiber = {
         type: oldFiber!.type,
         props: el.props,
+        // 关键：DOM 直接沿用，不重建
         dom: oldFiber!.dom,
         parent: wipFiber,
+        // 旧 fiber 成为新 fiber 的对照
         alternate: oldFiber!,
         child: null, sibling: null,
         effectTag: 'UPDATE',
@@ -203,12 +255,14 @@ function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
         alternate: null, child: null, sibling: null, effectTag: 'PLACEMENT',
       }
     }
+    // 旧节点存在且类型不匹配：没有对应的新节点，标 DELETION 进删除队列，commit 时统一 remove
     if (oldFiber && !sameType) {             // DELETION：删除
       oldFiber.effectTag = 'DELETION'
       deletions.push(oldFiber)
     }
     if (oldFiber) oldFiber = oldFiber.sibling
 
+    // 把新 fiber 串回链表：第一个挂到 child，其余挂到上一个兄弟的 sibling
     if (i === 0) wipFiber.child = newFiber
     else if (newFiber) prevSibling!.sibling = newFiber
     if (newFiber) prevSibling = newFiber
@@ -226,8 +280,12 @@ function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
 （重排后 DOM 节点对象原样复用、位置移动、删项干净，见「项目验收」）：
 
 ```ts
+// 下面这段：key 版 diff——建索引表、按新顺序配对、清理未认领的旧节点
+// key 版 diff（对应 React 源码 ReactChildFiber.js 的 keyed reconciliation）：
+// 三步走——建索引表、按新顺序配对、清理未认领的旧节点。核心收益：顺序变化时复用 DOM 而不是重建
 function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
   // 1. 旧子链 → key 索引表（没写 key 就退化成下标，即旧行为）
+  // 索引表让"按 key 找旧节点"变成 O(1)：这是 key diff 比按下标 diff 快的根本原因
   const oldByKey = new Map<string, { fiber: Fiber, index: number }>()
   let old = wipFiber.alternate ? wipFiber.alternate.child : null
   let i = 0
@@ -242,7 +300,9 @@ function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
   elements.forEach((el, idx) => {
     const k = String(el.props.key ?? idx)
     const entry = oldByKey.get(k)
+    // 认领后从表中删除，这样遍历完表剩下的就是"没被认领的旧节点"
     if (entry) oldByKey.delete(k)                 // 已被认领
+    // 同 key 且同类型才能复用：key 相同但类型变了，仍然要重建（旧节点进删除队列）
     const sameType = !!entry && entry.fiber.type === el.type
 
     const newFiber: Fiber = sameType
@@ -265,6 +325,7 @@ function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
   })
 
   // 3. 没被认领的旧节点 → 全删
+  // 遍历完索引表剩下的就是"新列表里不存在的旧节点"：标 DELETION 进队列，commit 时统一删除
   oldByKey.forEach(({ fiber }) => {
     fiber.effectTag = 'DELETION'
     deletions.push(fiber)
@@ -278,15 +339,20 @@ function reconcileChildren(wipFiber: Fiber, elements: Element[]) {
 ### commit 增加 UPDATE / DELETION 分支
 
 ```ts
+// 下面这段：commitWork 升级版——处理 PLACEMENT / UPDATE / DELETION 三种 effectTag
+// commitWork 升级版：处理三种 effectTag，对应 React 源码 commitMutationEffects。
+// 注意分支顺序：PLACEMENT 且无 dom 且有 alternate 的情况专门处理函数组件整体移动
 function commitWork(fiber: Fiber | null) {
   if (!fiber) return
   let p = fiber.parent
+  // 向上找到第一个有 dom 的祖先——函数组件自身没有 DOM，必须跳过它
   while (p && !p.dom) p = p.parent
   const parentDom = p!.dom!
 
   if (fiber.effectTag === 'PLACEMENT' && fiber.dom) {
     parentDom.appendChild(fiber.dom)              // 已挂载的节点 = 移动
   } else if (fiber.effectTag === 'UPDATE' && fiber.dom) {
+    // UPDATE：DOM 复用，只同步属性差异——updateDom 内部按 prev/next 对比增删事件和属性
     updateDom(fiber.dom, fiber.alternate!.props, fiber.props)
   } else if (fiber.effectTag === 'DELETION') {
     commitDeletion(fiber, parentDom); return
@@ -298,6 +364,8 @@ function commitWork(fiber: Fiber | null) {
   commitWork(fiber.sibling)
 }
 
+// 移动一个没有 dom 的函数组件：递归下钻，把它下面所有宿主节点依次 append 到新位置。
+// 利用 appendChild 的"摘除再插入"语义，整棵子树一次性搬完
 function moveHostDom(fiber: Fiber | null, parentDom: Node) {
   if (!fiber) return
   if (fiber.dom) { parentDom.appendChild(fiber.dom); return }  // 宿主子树整体随动
@@ -305,6 +373,8 @@ function moveHostDom(fiber: Fiber | null, parentDom: Node) {
   moveHostDom(fiber.sibling, parentDom)
 }
 
+// 删除一个 fiber 的 DOM：自己没有 dom 就下钻到子树里第一个有 dom 的节点删除。
+// 注意这里只删 DOM，真正的清理（destroy 等）由 runEffects 阶段负责
 function commitDeletion(fiber: Fiber, parentDom: Node) {
   if (fiber.dom) parentDom.removeChild(fiber.dom)
   else if (fiber.child) commitDeletion(fiber.child, parentDom)   // 函数组件没 dom，下钻
@@ -319,6 +389,9 @@ function commitDeletion(fiber: Fiber, parentDom: Node) {
 09 篇的 `render` 每次把 `alternate` 置 null，重复调用必然叠树。改成：
 
 ```ts
+// 下面这段：render 升级版——alternate 指向 currentRoot，diff 才有对照
+// render 升级版：alternate 从 null 改为 currentRoot——v1 每次渲染都当全新树，所以"叠 DOM"；
+// v2 让新树与当前树配对，diff 认出同位置同类型 → 复用 DOM → 打 UPDATE，叠 DOM 现象消失
 function render(el: Element, container: HTMLElement) {
   wipRoot = {
     type: 'HOST_ROOT' as any,
@@ -350,10 +423,15 @@ function render(el: Element, container: HTMLElement) {
 为什么用位图？因为一次更新可能**同时属于多条 lane**（比如同步事件里又触发了过渡），用位运算可以飞快地合并 / 提取。
 
 ```ts
+// 下面这段：Lane 的定义与取最高优先级的位运算——低位越紧急
+// Lane（车道）= 一个优先级位：每个 lane 占二进制里的一位，多个 lane 可以同时"点亮"。
+// 对应 React 源码 ReactFiberLane.js：真实 React 有 31 条 lane，教学版只演示 4 条
 const SyncLane = 0b0001
 const DefaultLane = 0b0010
 const TransitionLane = 0b0100
 
+// 取最高优先级的核心位运算：n & (-n) 通过补码技巧取出最低位的 1。
+// 二进制里位越小优先级越高，所以"最低位的 1"就是当前所有待办里最紧急的那个 lane
 function pickHighestLane(lanes: number) {
   return lanes & (-lanes)            // 取最低位的 1
 }
@@ -362,8 +440,12 @@ function pickHighestLane(lanes: number) {
 教学版只演示概念：
 
 ```ts
+// 下面这段：优先级调度的教学版——按 lane 决定立即跑还是让 workLoop 跑
+// 优先级调度的教学版：对应 React 源码的 markRootUpdated + getNextLanes。
+// 用位或合并新 lane，再用位运算取最紧急的一条来决定这次更新怎么跑
 let pendingLanes = 0
 function scheduleUpdate(lane: number) {
+  // |= 是位运算的"合并"：多个待办更新可以同时挂在同一个位图上，互不覆盖
   pendingLanes |= lane
   const lane2run = pickHighestLane(pendingLanes)
   if (lane2run === SyncLane) {
@@ -389,8 +471,12 @@ function scheduleUpdate(lane: number) {
 教学版可加一个粗糙 `startTransition`：
 
 ```ts
+// 下面这段：startTransition 教学版——用线程标志位模拟低优先级更新
+// startTransition 的教学版：用"当前线程标志位"模拟把一次更新标为低优先级。
+// 对应 React 源码 useTransition 的本质——它只是告诉调度器：这次 setState 用 TransitionLane
 let currentLane = DefaultLane
 export function startTransition(fn: () => void) {
+  // 进入前切到 TransitionLane，执行完（无论成败）再恢复——fn 里的所有 setState 都吃这个 lane
   const prev = currentLane
   currentLane = TransitionLane
   try { fn() } finally { currentLane = prev }
@@ -440,13 +526,17 @@ export function startTransition(fn: () => void) {
 目标：用 mini-react 写下面应用并跑通。
 
 ```tsx
+// 下面这段：项目验收用的 TodoApp——一次覆盖 useState、diff、条件渲染、useEffect
 /** @jsx MiniReact.createElement */
+// 项目验收 demo：一个完整 TodoApp，覆盖四条验收——useState、diff、条件渲染、useEffect。
+// 用 MiniReact 自己写的 hooks 跑真实应用，是对整篇代码的最终检验
 import MiniReact, { useState, useEffect } from './mini-react'
 
 function TodoApp() {
   const [list, setList] = useState<string[]>([])
   const [text, setText] = useState('')
 
+  // 依赖 [list]：list 变化才重跑；返回的清理函数会在下次 effect 前执行（见 §二 runEffects）
   useEffect(() => {
     console.log('list 变了', list)
     return () => console.log('cleanup')
@@ -471,6 +561,7 @@ function TodoApp() {
   )
 }
 
+// 挂载入口：从这里开始整棵 Fiber 树的构建与首次 commit
 MiniReact.render(<TodoApp />, document.getElementById('app')!)
 ```
 

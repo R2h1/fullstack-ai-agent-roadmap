@@ -5,7 +5,7 @@ chapter: "07"
 chapter_title: AI 基础 Prompt + LLM
 order: 7
 week: 6
-duration: 10-14 天
+duration: 7 天（选做练习另加 3-7 天）
 prerequisites:
   - 第 01~05 篇
   - Python 基础
@@ -18,7 +18,7 @@ tags: [transformer, attention, pytorch, nanogpt, from-scratch]
 prev: "[[05-评测与LLM-as-Judge]]"
 next: "[[07-GitHub项目精选-LLM学习]]"
 created: 2026-06-19
-updated: 2026-06-19
+updated: 2026-12-03
 ---
 
 # 第 06 篇 · 从零实现 GPT
@@ -106,12 +106,16 @@ for _ in range(100):
 
 ```bash
 curl -O https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+
+# Windows PowerShell 里 curl 是 Invoke-WebRequest 的别名，上面会报错；改用：
+# Invoke-WebRequest -Uri https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt -OutFile input.txt
 ```
 
 约 1MB，全是莎翁戏剧。我们让模型学会接龙。
 
 ```python
-text = open("input.txt").read()
+# 下面这段：读入语料。显式 encoding="utf-8"——Windows 默认 cp936，读 UTF-8 中文语料会直接 UnicodeDecodeError
+text = open("input.txt", encoding="utf-8").read()
 print(text[:200])
 ```
 
@@ -151,7 +155,7 @@ enc = tiktoken.get_encoding("cl100k_base")
 print(enc.encode("hello world"))  # [15339, 1917]
 ```
 
-第六周教程**先用字符级**通关，最后选做章节再写 BPE。
+第六周教程**先用字符级**通关；BPE 动手实现作为选做练习：照 §4.2 的合并循环自己实现 50 行 BPE（参考 rasbt ch02 bonus 的 BPE From Scratch），不做也不影响主线。
 
 ---
 
@@ -205,7 +209,7 @@ class SelfAttention(nn.Module):
         self.head_size = head_size
 
     def forward(self, x):
-        B, T, C = x.shape
+        T = x.size(1)
         Q, K, V = self.q(x), self.k(x), self.v(x)
         att = Q @ K.transpose(-2, -1) / self.head_size**0.5
         att = att.masked_fill(self.mask[:T,:T] == 0, float("-inf"))
@@ -249,7 +253,7 @@ pos_emb = nn.Embedding(block_size, n_embd)
 x = tok_emb + pos_emb(torch.arange(T))
 ```
 
-### 8.2 相对 / RoPE (LLaMA / Claude)
+### 8.2 相对 / RoPE (LLaMA / Qwen 等)
 
 把 Q、K 旋转一个与位置相关的角度，自然带相对位置信息，且能外推到更长序列。简化版：
 
@@ -333,7 +337,8 @@ class GPT(nn.Module):
             logits, _ = self(idx_cond)
             logits = logits[:, -1, :] / temperature
             if top_k:
-                v, _ = torch.topk(logits, top_k)
+                # min() 收缩：top_k 大于词表时 torch.topk 会直接崩（字符级 vocab 只有 65）
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                 logits[logits < v[:, [-1]]] = -float("inf")
             probs = logits.softmax(-1)
             nxt = torch.multinomial(probs, 1)
@@ -364,22 +369,35 @@ def get_batch(split):
 model = GPT(vocab_size=len(chars), block_size=block_size).to(device)
 opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
 
+# 下面这段：估算 train/val loss。单 batch 单点 loss 抖动大，取 20 个 batch 平均才适合画 loss 曲线（即 nanoGPT 的 eval_iters）
+@torch.no_grad()
+def estimate_loss(iters=20):
+    model.eval()
+    out = {}
+    for split in ["train", "val"]:
+        losses = torch.zeros(iters)
+        for k in range(iters):
+            xb, yb = get_batch(split)
+            _, loss = model(xb, yb)
+            losses[k] = loss.item()
+        out[split] = losses.mean().item()
+    model.train()   # 评完切回训练模式（dropout 等层依赖这个标志）
+    return out
+
 for step in range(5000):
     xb, yb = get_batch("train")
     _, loss = model(xb, yb)
     opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
     if step % 500 == 0:
-        with torch.no_grad():
-            xv, yv = get_batch("val")
-            _, vloss = model(xv, yv)
-        print(f"step {step}: train {loss.item():.3f}  val {vloss.item():.3f}")
+        em = estimate_loss()   # 各取 20 batch 平均，曲线才平滑可交付
+        print(f"step {step}: train {em['train']:.3f}  val {em['val']:.3f}")
 
 # 生成
 ctx = torch.zeros((1,1), dtype=torch.long, device=device)
 print(decode(model.generate(ctx, 500)[0].tolist()))
 ```
 
-M1/M2 Mac MPS 上约 **10-20 分钟**能训到 loss ~1.5，输出已有莎翁味儿：
+时长按设备给区间：M 系列 Mac MPS 约 **20-40 分钟**、普通 CPU 约 **1-1.5 小时**跑完 5000 步；val loss 通常落在 **1.6~1.7**（train 约 1.3-1.5），输出已有莎翁味儿。想逼近官方的 1.47，需要 A100 级 GPU + 更大模型（384 维 / 256 上下文）+ lr 衰减（见 nanoGPT 的 `train_shakespeare_char.py` 配置）：
 
 ```
 ROMEO:
@@ -398,7 +416,7 @@ Of Lancaster the doom which my brother...
 | **top-k** | 只在概率前 k 中采样 |
 | **top-p (nucleus)** | 累计概率到 p 内采样，更自适应 |
 
-实战：`temperature=0.8, top_k=200` 是常用组合。
+实战：`temperature=0.8, top_k=200` 是 nanoGPT 官方 `sample.py` 的默认组合——但注意语境：那是 5 万词表的 BPE 模型。top_k 必须 ≤ 词表大小；本篇是字符级，vocab 只有 65，`top_k=200` 等于不截断。字符级场景用 `top_k=None` 或 ≤65（上面 `generate` 已用 `min()` 收缩兜底，传大了也不会崩）。
 
 ---
 
@@ -419,12 +437,12 @@ Of Lancaster the doom which my brother...
 | 技术 | 一句话 |
 |---|---|
 | **KV Cache** | 推理时缓存历史 K/V，避免重复计算 |
-| **Flash Attention** | IO 感知的 attention 实现，2-4× 提速 |
+| **Flash Attention** | IO 感知的 attention 实现，2-4× 提速（官方论文报告的范围，视硬件而定） |
 | **量化 (GGUF / AWQ / GPTQ)** | 把 fp16 压成 int4，内存降 4× |
 | **PagedAttention (vLLM)** | 像 OS 分页一样管理 KV，吞吐 ↑↑ |
 | **Speculative Decoding** | 小模型先猜，大模型批量校验 |
 
-llama.cpp + GGUF 让 70B 模型在你笔记本上跑成为可能。
+llama.cpp + GGUF 让 70B 模型在你笔记本上跑成为可能（int4 权重约 35-40GB，需 64GB+ 内存的机器）。
 
 ---
 
@@ -432,7 +450,7 @@ llama.cpp + GGUF 让 70B 模型在你笔记本上跑成为可能。
 
 完成清单：
 
-1. **跑通**字符级小 GPT，loss < 1.5
+1. **跑通**字符级小 GPT，val loss ≤ 1.7（train < 1.5）；挑战：加 dropout + lr 衰减，把 val 压到 < 1.6
 2. **可视化** loss 曲线（matplotlib / wandb）
 3. **生成 500 字莎翁腔**
 4. **加 dropout** 看过拟合改善
@@ -445,11 +463,11 @@ llama.cpp + GGUF 让 70B 模型在你笔记本上跑成为可能。
 
 ## 16. 练习
 
-1. **数据替换**：用《红楼梦》训中文小 GPT
+1. **数据替换**：用《红楼梦》训中文小 GPT（下载 UTF-8 编码的 txt；Windows 下 `open` 记得带 `encoding="utf-8"`，否则 cp936 默认编码直接报错——正文的写法已处理）
 2. **加 SFT**：手工编 100 对"指令-回答"，让模型听话
-3. **加 LoRA**：只训低秩矩阵，省 10× 显存
-4. **加 KV Cache**：让 generate 速度翻倍
-5. **跑 Karpathy 的 GPT-2 复现**：扩到 124M 参数
+3. **加 LoRA**：在大模型微调场景体会其原理（rasbt Appendix E）；再实测一下：在这个 2.7M 参数的小模型上 LoRA 省不了多少——想想为什么
+4. **加 KV Cache**：实测对比加 / 不加时 generate 每个token的耗时
+5. **跑 Karpathy 的 GPT-2 复现**：扩到 124M 参数（需云端多卡 GPU，官方约 4 天 DDP，纯可选；没条件就只读 model.py + 抄一遍）
 
 ---
 
@@ -459,11 +477,11 @@ llama.cpp + GGUF 让 70B 模型在你笔记本上跑成为可能。
 - [ ] 能口述 Q/K/V/softmax/causal mask
 - [ ] 多头、残差、LayerNorm、FFN 全写过
 - [ ] 绝对位置 + RoPE 都试过
-- [ ] tinyshakespeare loss < 1.5
+- [ ] tinyshakespeare val loss ≤ 1.7（train < 1.5）
 - [ ] 生成莎翁腔输出
 - [ ] 至少 4 种解码策略实验过
 - [ ] nanoGPT 阅读 + 注释
-- [ ] LLMs-from-scratch 至少跑完前 5 章
+- [ ] LLMs-from-scratch 至少跑完前 5 章（前 5 章是本篇门槛；章考核 T6 要求全书含 ch06/ch07，在考核周内补完）
 - [ ] 推理优化 5 个名词能解释
 - [ ] 5000 字博客发布
 

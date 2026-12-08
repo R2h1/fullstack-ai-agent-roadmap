@@ -16,7 +16,7 @@ tags: [eval, llm-judge, promptfoo, ragas, ab-test]
 prev: "[[04-RAG完整实现]]"
 next: "[[06-从零实现GPT]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-03
 ---
 
 # 第 05 篇 · 评测与 LLM-as-Judge
@@ -122,7 +122,10 @@ def has_phone(ans):
 ### 4.3 数值比较
 
 ```python
+# 下面这段：相对误差比较；expected=0 时分母为 0 必崩，必须特判
 def near(actual, expected, tol=0.05):
+    if expected == 0:                    # 答案是 0 并不罕见，直接判绝对误差
+        return abs(actual) <= tol
     return abs(actual - expected) / abs(expected) < tol
 ```
 
@@ -136,6 +139,18 @@ validate(instance=json.loads(out), schema=expected_schema)
 ### 4.5 BLEU / ROUGE 局限
 
 适合机器翻译/摘要的**词重叠**度，**完全不能反映语义**。"今天天气好"和"今日气候不错"BLEU 极低但语义同。**别拿 BLEU 当主指标**。
+
+### 4.6 精确匹配（equals）及其陷阱
+
+```python
+# 下面这段：全等匹配只适合高度受控的输出；数值答案几乎必带千分位/标点
+answer == "5天"          # 模型回"5 天"就 FAIL——全等太脆
+answer.strip() == "5天"  # 至少剥掉首尾空白
+
+# 数值类答案：先提取再比较，别用 equals
+m = re.search(r"[\d,，.]+", answer)      # 抓出数字串（含千分位/小数点）
+value = float(m.group().replace(",", "").replace("，", ""))  # 千分位去干净再转数
+```
 
 ---
 
@@ -154,7 +169,11 @@ validate(instance=json.loads(out), schema=expected_schema)
 回答：{a}
 
 输出 JSON：{"准确":n,"完整":n,"简洁":n,"理由":"..."}
+
+只输出 JSON，不要任何多余文字。
 ```
+
+> judge 回答常带"好的，以下是评分："之类前缀，解析就崩。上一行是保险丝；更稳的做法是用第 02 篇的结构化输出技巧。
 
 ### 5.2 对照参考答案（reference-based）
 
@@ -177,7 +196,7 @@ Pairwise 比绝对打分**信噪比高**得多，是 Chatbot Arena 的做法。
 - 维度 ≤ 5 个
 - 每分必须有**举例**
 - 让 judge **先解释再打分**（CoT）
-- 用强模型当 judge（Sonnet 4.5+）
+- 用强模型当 judge（库内当前旗舰，如 claude-sonnet-5-5）
 
 ### 5.5 Judge 偏见与防御
 
@@ -193,10 +212,24 @@ Pairwise 比绝对打分**信噪比高**得多，是 Chatbot Arena 的做法。
 ## 6. 人工评测平台 Argilla
 
 ```bash
-pip install argilla
+pip install argilla   # 2.x（2026-12 实测最新 2.8.0）；2.x 与 1.x 的 SDK 差异大，示例按 2.x 写
 ```
 
 把 (问题, 答案 A, 答案 B) 推到 Argilla，团队成员在网页上点选偏好。结果导出后即"金标"。适合周期性请专家标注。
+
+```python
+# 下面这段：把一批对比样本推进 Argilla 2.x，fields 的 key 必须与数据集 settings 里配置的字段同名
+import argilla as rg
+
+client = rg.Argilla(api_url="http://localhost:6900", api_key="owner.apikey")  # 本地起的 Argilla 实例
+dataset = client.datasets(name="ab-pref")            # 需先在 UI 或 SDK 里建好该数据集（含 question/answer_a/answer_b 字段）
+
+records = [
+    rg.Record(fields={"question": q, "answer_a": a1, "answer_b": a2})
+    for q, a1, a2 in samples                          # samples 来自你的 eval 结果
+]
+dataset.records.log(records)                          # 推完网页上就能标注偏好
+```
 
 ---
 
@@ -230,7 +263,8 @@ prompts:
 providers:
   - anthropic:messages:claude-haiku-5-5
   - anthropic:messages:claude-sonnet-5-5
-  - openai:chat:gpt-6.2-sol
+  - openai:chat:gpt-5
+  - google:gemini-2.5-pro
 
 tests:
   - vars: { q: "公司年假怎么算？" }
@@ -242,9 +276,19 @@ tests:
 
   - vars: { q: "12345 × 6789 = ?" }
     assert:
-      - type: equals
-        value: "83810205"
+      - type: javascript
+        value: output.replace(/[,，]/g, "").match(/83810205/) !== null
+
+  - vars: { q: "加班费怎么折算？" }
+    assert:
+      - type: latency
+        threshold: 5000    # 毫秒：超过 5s 判 FAIL——准确率之外，延迟也是要盯的指标
 ```
+
+> 三处坑：
+> 1. **llm-rubric 的默认 judge 有个默认值**：有 `OPENAI_API_KEY` 时用 OpenAI 家模型，只有 Anthropic key 时用 Claude——judge 可能恰好和被评的选手同源，正撞上 §5.5 的"自我偏好"。用 `--grader openai:chat:gpt-5` 或 `defaultTest.options.provider` 指定一个**与参赛选手不同源**的 judge（需要对应家的 API key）。
+> 2. **数值类答案别用 equals 全等**：模型回 "83,810,205" 或 "83,810,205。" 都会误报 FAIL（原因见 §4.6），所以上面改用 javascript 提取数字后比较。
+> 3. 模型 id 随时可能换代，以 01 篇查到的当前 id 为准。
 
 ### 8.3 跑
 
@@ -253,17 +297,27 @@ promptfoo eval
 promptfoo view   # 浏览器看可视化报表
 ```
 
-立刻看到**3 模型 × 5 题 × 2 prompt 版本**的胜负矩阵。
+立刻看到**4 模型 × 2 题（示例；换成你 50 题全量同理）× 2 prompt 版本**的胜负矩阵。
 
 ### 8.4 CI 集成
 
 ```yaml
 # .github/workflows/eval.yml
-- run: promptfoo eval --max-concurrency 4
-- run: promptfoo eval --share   # 生成可分享报告链接
+on: pull_request          # 每次 PR 改 prompt 自动跑，跌点即报警
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm i -g promptfoo
+      - run: promptfoo eval --max-concurrency 4 --share   # 一次 eval 拿结果+分享链接
+        env:                                              # key 走 GitHub Secrets，别写进仓库
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-每次 PR 改 prompt 自动跑，跌点即报警。
+有断言失败时 `promptfoo eval` 退出码非 0，CI 会自动标红。注意 `--share` 是 Promptfoo cloud 功能：CI 的匿名环境跑不了，需先 `promptfoo auth login`（本地配好凭据再上传）；私有团队改用 `--output` 把结果文件存成内部 artifact 即可。
 
 ---
 
@@ -311,8 +365,12 @@ CREATE TABLE feedback (
 ### 10.3 A/B 测试
 
 ```python
+# 下面这段：A/B 分流必须用稳定哈希；不能用内建 hash()——它加了随机盐，每次进程重启都变，同一用户会被换组
+import hashlib
+
 def route(user_id):
-    return "A" if hash(user_id) % 2 == 0 else "B"
+    h = int(hashlib.md5(user_id.encode()).hexdigest(), 16)  # md5 结果跨进程、跨机器都一致
+    return "A" if h % 2 == 0 else "B"
 ```
 
 两组 prompt 各跑一周，比较 👍 率、复制率、追问率。**一次只改一个变量**，否则归因失败。
@@ -326,16 +384,18 @@ def route(user_id):
 ### 11.1 数据集
 
 ```yaml
-# eval.yaml
+# eval.yaml —— 只放 tests 的清单文件
 tests:
   - vars: { q: "新员工年假几天？" }
     assert:
       - type: contains-any
-        value: ["5天", "5 天"]
+        value: "5天,5 天"    # 逗号分隔的字符串写法最保险；YAML 数组形式官方行为未核实
       - type: llm-rubric
         value: "答案必须基于员工手册第 3 章；找不到应说'未提及'"
   # … 49 more
 ```
+
+> 这个文件只含 `tests:`，promptfoo 不会自动读它——在 `promptfooconfig.yaml` 里加一行 `tests: file://eval.yaml` 挂进来，或跑 `promptfoo eval -t eval.yaml` 直接指定。
 
 至少覆盖：
 
@@ -352,11 +412,33 @@ tests:
 ### 11.2 跑出对比报告
 
 ```bash
-# 试 3 种 RAG 配置
+# 试 3 种 RAG 配置（promptfoo 不认识 RAG_CONFIG，得先在 config 里接一个会读它的 provider，见下）
 RAG_CONFIG=plain promptfoo eval --output plain.json
 RAG_CONFIG=hybrid promptfoo eval --output hybrid.json
 RAG_CONFIG=hybrid+rerank promptfoo eval --output rerank.json
 ```
+
+让 `RAG_CONFIG` 真正生效的最小接线——用 exec provider 把第 04 篇的 RAG 包一层：
+
+```yaml
+# promptfooconfig.yaml
+providers:
+  # exec provider 启动外部脚本；约定是脚本从 stdin 读 prompt、往 stdout 打回答（细节以 promptfoo 实时文档为准）
+  - exec:
+      cmd: python rag_provider.py
+```
+
+```python
+# rag_provider.py：读 RAG_CONFIG 选配置，把答案打到 stdout
+import os, sys
+from my_rag import answer          # 第 04 篇实现
+
+config = os.environ["RAG_CONFIG"]  # RAG_CONFIG=plain 由启动命令传入，exec 子进程会继承它
+prompt = sys.stdin.read().strip()  # promptfoo 把待测 prompt 从 stdin 喂给脚本
+print(answer(prompt, mode=config))
+```
+
+不想折腾 exec，也可以直接备三份 `config-plain.yaml` / `config-hybrid.yaml` / `config-rerank.yaml`，各自写死 provider，跑 `promptfoo eval -c config-plain.yaml` 等价。
 
 把胜率画成柱状图，写进 README，团队评审看一眼即懂。
 
@@ -365,7 +447,7 @@ RAG_CONFIG=hybrid+rerank promptfoo eval --output rerank.json
 ## 12. 练习
 
 1. 把你第 04 篇的 RAG 数据集做满 50 题
-2. 用 Promptfoo 对比 Haiku / Sonnet / Opus 三模型 × 2 prompt
+2. 用 Promptfoo 对比 Claude / GPT / Gemini 三家 × 2 prompt（模型集合对齐总纲 T4）
 3. 写一个 LLM-judge，pairwise 评 100 对样本，统计位置偏差
 4. 给 chat CLI 加 👍👎 + 写到 SQLite
 5. 用 Ragas 出一份 RAG 报告并改善其中最差的指标

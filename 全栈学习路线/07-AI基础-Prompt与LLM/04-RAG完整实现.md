@@ -16,7 +16,7 @@ tags: [rag, embedding, vector-db, hybrid-search, rerank, citations]
 prev: "[[03-Function-Calling与Tool-Use]]"
 next: "[[05-评测与LLM-as-Judge]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-03
 ---
 
 # 第 04 篇 · RAG 完整实现
@@ -65,23 +65,21 @@ RAG = 给学霸一摞书 + 一个图书管理员
 PDF/Word/网页
    │ 1. 接入
    ▼
-Raw Text + 元数据
+Raw 文档
    │ 2. 解析
    ▼
-长文本块
-   │ 3. 切片
+长文本
+   │ 3. 切片  →  4. 元数据（source/page/doc_type 挂到每个 chunk 上）
    ▼
 Chunks（含元数据）
-   │ 4. 元数据
-   ▼
-Embedding 向量
    │ 5. 向量化
    ▼
-向量库
+Embedding 向量
    │ 6. 存储
    ▼
+向量库
 ─────── 查询时 ───────
-用户问题 → 7. 向量检索 → 8. 混合 BM25 → 9. 重排 → 10. 拼 prompt 生成
+用户问题 → 7. 向量检索 → 8. 混合 BM25（+RRF 融合） → 9. 重排 → 10. 拼 prompt 生成（带引用）
 ```
 
 ---
@@ -106,15 +104,18 @@ Embedding 向量
 |---|---|---|---|
 | **Docling** (IBM 2024) | 通用 | 表格/公式好 | 慢 |
 | **Unstructured.io** | 通用 | 输出结构化元素 | 闭源高级版 |
-| **PyMuPDF (fitz)** | PDF 文字 | 极快 | 不识表 |
+| **PyMuPDF (fitz)** | PDF 文字 | 极快 | 不识表；**AGPL 双许可**，商用闭源需授权或换 pdfplumber |
 | **pdfplumber** | 表格 PDF | 表抽得稳 | 慢 |
 | **MarkItDown** (微软) | 多格式→md | 简单 | 表格糙 |
 
+扫描件（图片型 PDF）上面都无能为力，需先过 OCR（如 PaddleOCR）再进解析流程——AskMyDocs 的「图片 OCR」需求就在这一步补。
+
 ```python
-# 简单版：PyMuPDF
+# 下面这段：PyMuPDF 逐页提取文本——返回 (页码, 文本) 列表，页码供引用跳转用；
+# 实战入口统一收 bytes（上传端点拿到的是内存数据，别强求文件路径）
 import fitz
-def parse_pdf(path):
-    doc = fitz.open(path)
+def parse_pdf(data: bytes):
+    doc = fitz.open(stream=data, filetype="pdf")
     pages = []
     for i, page in enumerate(doc):
         pages.append({"page": i+1, "text": page.get_text()})
@@ -130,9 +131,14 @@ def parse_pdf(path):
 ### 6.1 固定窗口
 
 ```python
+# 下面这段：固定窗口切片——实现最简单，但会切断句子；注意尾部处理，
+# 不加"最后一整块"判断会产生一个被前一块完全包含的 5 字符碎块，重复内容稀释检索
 def fixed_chunks(text, size=500, overlap=50):
     out = []
     for i in range(0, len(text), size - overlap):
+        if i + size >= len(text):        # 剩余不足一整块：直接收尾，不再产生碎块
+            out.append(text[i:])
+            break
         out.append(text[i:i+size])
     return out
 ```
@@ -201,14 +207,14 @@ splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[
 
 ## 8. 第 5 步：向量化
 
-主流 embedding 模型（2026）：
+主流 embedding 模型：
 
 | 模型 | 维度 | 适合 |
 |---|---|---|
-| **voyage-3** (Anthropic 推荐) | 1024 | 通用强 |
+| **voyage-3** (Anthropic 推荐) | 1024 | 通用强（上一代，仍广泛使用；voyage-4 系已出，含可本地跑的 voyage-4-nano） |
 | **text-embedding-3-large** (OpenAI) | 3072 | 通用 |
 | **bge-m3** (BAAI) | 1024 | 多语言 + 开源 |
-| **Qwen3-Embedding** | 1024 | 中文最强 |
+| **Qwen3-Embedding** | 0.6B=1024（另有 4B/8B 更高维） | 中文榜单表现强 |
 
 ```python
 import voyageai
@@ -236,19 +242,35 @@ pgvector 示例：
 CREATE EXTENSION vector;
 CREATE TABLE chunks (
     id text primary key,
+    -- 列名叫 text 和类型同名合法但可读性差；自己建表时可改 content
     text text,
     embedding vector(1024),
-    source text, page int, meta jsonb
+    -- source/page 供引用跳转，doc_type/section/created_at 供过滤（物化成列才好建索引，
+    -- 别只塞 meta jsonb——jsonb 过滤没有索引，表一大就慢）
+    source text, page int, meta jsonb,
+    doc_type text, section text, created_at date
 );
 CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX ON chunks (doc_type);
 ```
 
 ```python
+# 下面这段：把 chunk 批量写入 pgvector——必须先 register_vector 注册适配器，
+# 否则裸 Python list 不会被适配成 pgvector 的向量字面量，插入直接报错
 import psycopg2
-cur.executemany("INSERT INTO chunks VALUES (%s,%s,%s,%s,%s,%s)",
-    [(c["id"], c["text"], c["vec"], c["source"], c["page"], json.dumps(c["meta"]))
+from pgvector.psycopg2 import register_vector  # pip install pgvector
+
+conn = psycopg2.connect("postgresql://dev:devpass@localhost/playground")
+register_vector(conn)   # 注册后 list/numpy 数组才能自动转成 vector 类型
+cur = conn.cursor()
+cur.executemany("INSERT INTO chunks VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+    [(c["id"], c["text"], c["vec"], c["source"], c["page"], json.dumps(c["meta"]),
+      c.get("doc_type"), c.get("section"), c.get("created_at"))
      for c in chunks])
+conn.commit()
 ```
+
+> 不想装 pgvector 包也有兜底法：把向量拼成字符串 `'[' + ','.join(map(str, vec)) + ']'::vector` 传参，但性能与可读性都差，仅应急用。
 
 ---
 
@@ -272,36 +294,57 @@ LIMIT 20;
 向量擅长**语义**，BM25 擅长**关键词**（产品 ID、错误码）。混合最稳。
 
 ```python
+# 下面这段：RRF 融合两路检索结果——每路给文档按名次记分 1/(k+rank)，名次越靠前分越高，
+# 最后按总分排序。注意它只返回 doc_id 列表，调用方要自己查表回填 chunk 内容（见 §12）
 def rrf(lists, k=60):
-    """Reciprocal Rank Fusion"""
+    """Reciprocal Rank Fusion：返回按融合分排序的 doc_id 列表"""
     scores = {}
     for lst in lists:
         for rank, doc_id in enumerate(lst):
             scores[doc_id] = scores.get(doc_id, 0) + 1 / (k + rank)
     return sorted(scores, key=scores.get, reverse=True)
 
-vec_top = vector_search(q)
+vec_top = vector_search(q)     # 各自返回 doc_id 列表（接口约定见 §18 pipeline.py）
 bm25_top = bm25_search(q)
-fused = rrf([vec_top, bm25_top])[:20]
+fused_ids = rrf([vec_top, bm25_top])[:20]
 ```
 
-Postgres 也支持 `ts_rank` 做 BM25 的近似。
+Postgres 也支持 `ts_rank` 做关键词检索的近似（注意：ts_rank 并非真 BM25 语义，工程上够用）。最小落地三步：
+
+```sql
+-- 1) 加 tsvector 生成列（数据更新自动维护），2) 建 GIN 索引
+ALTER TABLE chunks ADD COLUMN tsv tsvector
+  GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED;
+CREATE INDEX ON chunks USING gin (tsv);
+
+-- 3) 关键词检索：tsquery 匹配 + ts_rank 排序
+SELECT id, ts_rank(tsv, websearch_to_tsquery('simple', '年假 有几天')) AS score
+FROM chunks
+WHERE tsv @@ websearch_to_tsquery('simple', '年假 有几天')
+ORDER BY score DESC LIMIT 20;
+```
+
+**中文坑**：`to_tsvector` 对中文默认按空格切词，整句中文会被当成一个词——两条路：入库前用 **jieba 预分词**（把分词结果空格拼接再存），或装 **zhparser** 扩展；规模大了再上 ParadeDB pg_search / Elasticsearch。`bm25_search(q)` 接口与 `vector_search` 一致：都返回 doc_id 列表（`SELECT id ...`），供 §11 的 RRF 融合。
 
 ---
 
-## 12. 第 9 步：重排 (Rerank)
+## 12. 第 9 步：重排
 
 混合检索后剩 20 条，用一个**交叉编码器**对每条 (query, chunk) 打分：
 
 ```python
+# 下面这段：把 §11 融合出的 doc_id 查表回填成 chunk dict，再交给 Cohere 重排。
+# 坑：rrf 只给 id，直接当 dict 用 c["text"] 会 TypeError——必须先建 id→chunk 映射
 import cohere
-co = cohere.Client()
-out = co.rerank(model="rerank-3.5", query=q,
+co = cohere.ClientV2()   # rerank 走 ClientV2；2026 现行可换 rerank-v5.0 系列
+id2chunk = {c["id"]: c for c in candidates}          # candidates = 两路检索的原始 chunk 并集
+fused = [id2chunk[i] for i in fused_ids]
+out = co.rerank(model="rerank-v3.5", query=q,
                 documents=[c["text"] for c in fused], top_n=5)
 top = [fused[r.index] for r in out.results]
 ```
 
-或开源 `bge-reranker-v2-m3`。**重排是 RAG 提升幅度最大的一步**，能 +10-20% 命中率。
+或开源 `bge-reranker-v2-m3`。**重排是 RAG 提升幅度最大的一步**——Anthropic Contextual Retrieval 实验：加 rerank 后 top-20 检索失败率 2.9%→1.9%（约再降 1/3），实际增益依场景。
 
 ---
 
@@ -333,7 +376,9 @@ resp = client.messages.create(
 让模型先**假装回答**，用假答案去检索：
 
 ```python
-fake_answer = llm("假设你知道答案，回答这个问题：" + q)
+# 下面这段：HyDE——假答案与真答案在向量空间更接近"文档"，比短查询检索更稳。
+# 记得给假答案设 max_tokens 上限：长假答案既费钱也可能超 embedding 输入上限
+fake_answer = llm("假设你知道答案，回答这个问题：" + q, max_tokens=256)
 top = vector_search(emb(fake_answer))
 ```
 
@@ -373,6 +418,7 @@ Anthropic 实测：召回错误率降 49%。配合 prompt cache 成本可控。
 每轮先做**问题改写**：把当前问题 + 前几轮历史融合成自包含问题，再去检索。
 
 ```python
+# 下面这段：多轮改写（伪代码）——llm() 是 messages.create 的简化包装，签名见第 01 篇
 def rewrite(history, q):
     sys = "把当前问题改写为不依赖上下文的独立问题。"
     return llm(sys, history + [{"role":"user","content":q}])
@@ -401,35 +447,62 @@ def rewrite(history, q):
 
 ## 18. 实战：完整 RAG 系统
 
+先约定统一接口——前面各节的片段按这套签名拼装，§11 的 rrf / §12 的 rerank / 本节前后端都对齐它：
+
+```python
+# pipeline.py 骨架签名（教学实现，函数体 = 前文各节代码的组装）
+def parse(data: bytes) -> list[dict]: ...        # bytes → [{"page":n,"text":...}]
+def chunk(text, source) -> list[dict]: ...       # → [{"id","text","source","page","meta","doc_type",...}]
+def embed(chunks) -> None: ...                   # 就地给每个 chunk 填 c["vec"]
+def store(chunks) -> None: ...                   # 批量写 pgvector（register_vector 后）
+def vector_search(q, k=20) -> list[str]: ...     # 内部先 emb(q)，返回 doc_id 列表
+def bm25_search(q, k=20) -> list[str]: ...       # tsvector 路径，返回 doc_id 列表
+def retrieve(q, k=20) -> list[dict]: ...         # rrf 融合两路 + 查表回填 → chunk dict 列表
+def rerank(q, chunks: list[dict], k=5) -> list[dict]: ...  # Cohere 重排 → chunk dict 列表
+```
+
 ### 18.1 后端 FastAPI
 
 ```python
 # app.py
 from fastapi import FastAPI, UploadFile
 from fastapi.responses import StreamingResponse
-import voyageai, anthropic
+from pydantic import BaseModel
+import voyageai, anthropic, json
 from pipeline import parse, chunk, embed, store, retrieve, rerank
 
 app = FastAPI()
 ant = anthropic.Anthropic()
 
+# 请求体模型：裸的 async def ask(q: str) 会被 FastAPI 当成 query 参数而非 JSON body，
+# 前端 POST {"q": ...} 直接 422——必须显式声明 BaseModel
+class AskIn(BaseModel):
+    q: str
+
 @app.post("/upload")
 async def upload(file: UploadFile):
-    text = parse(await file.read(), file.filename)
+    # 校验类型，防乱传；解析是 CPU 密集活，扔线程池跑，否则同步解析会卡死 event loop
+    if file.content_type not in ("application/pdf", "text/markdown", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"):
+        return {"ok": False, "error": "不支持的文件类型"}
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+    data = await file.read()
+    text = await run_in_threadpool(parse, data, file.filename)
     chunks = chunk(text, file.filename)
     embed(chunks)
     store(chunks)
     return {"ok": True, "chunks": len(chunks)}
 
 @app.post("/ask")
-async def ask(q: str):
+async def ask(payload: AskIn):
+    q = payload.q
     top = rerank(q, retrieve(q, k=20), k=5)
     ctx = "\n\n".join(f"[{i+1}] (来源:{c['source']} p.{c['page']})\n{c['text']}"
                       for i, c in enumerate(top))
     def gen():
         with ant.messages.stream(
             model="claude-sonnet-5-5", max_tokens=1024,
-            system="只根据 context 回答，事实标 [n]，找不到说不知道。",
+            system="只根据 context 回答，事实标 [n]，资料中未提及就直接说不知道。",
             messages=[{"role":"user","content":
                 f"<context>\n{ctx}\n</context>\n问题：{q}"}],
         ) as s:
@@ -440,6 +513,22 @@ async def ask(q: str):
 ```
 
 ### 18.2 前端 Next.js（关键片段）
+
+Next.js 页面里 fetch 的相对路径 `/api/ask` 会打到 Next 自己的服务器，不是 FastAPI——
+需要一个代理路由把请求（连同流式响应）转发到后端：
+
+```ts
+// app/api/ask/route.ts —— Next.js 服务端代理，把 /api/ask 转发给 FastAPI /ask
+export const POST = async (req: Request) => {
+  const r = await fetch("http://localhost:8000/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: await req.text(),
+  });
+  // 透传流式响应体与 content-type
+  return new Response(r.body, { headers: { "Content-Type": r.headers.get("Content-Type") ?? "text/plain" } });
+};
+```
 
 ```tsx
 // app/page.tsx
@@ -453,16 +542,24 @@ export default function Home() {
   async function ask() {
     setAns(""); setCites([]);
     const r = await fetch("/api/ask", {method:"POST", body: JSON.stringify({q})});
-    const reader = r.body!.getReader(); const dec = new TextDecoder();
+    const reader = r.body!.getReader();
+    // stream:true 是关键：中文多字节字符可能被 TCP 分包从中间切开，
+    // 不开流式模式 decode 会抛 UnicodeDecodeError；流结束后再 decode() 一次冲刷残留字节
+    const dec = new TextDecoder();
     let buf = "";
+    let citesPending = false;   // 状态机：marker 出现后进入"等引用 JSON 收完"状态
     while (true) {
-      const { done, value } = await reader.read(); if (done) break;
-      buf += dec.decode(value);
-      if (buf.includes("__CITATIONS__:")) {
-        const [text, json] = buf.split("__CITATIONS__:");
-        setAns(text); setCites(JSON.parse(json));
-      } else setAns(buf);
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
     }
+    buf += dec.decode();       // 冲刷解码器里残留的多字节序列
+    const i = buf.indexOf("__CITATIONS__:");
+    if (i >= 0) {
+      setAns(buf.slice(0, i));
+      try { setCites(JSON.parse(buf.slice(i + "__CITATIONS__:".length))); }
+      catch { /* 引用 JSON 不完整时静默降级：答案照常展示，引用为空 */ }
+    } else setAns(buf);
   }
   return (
     <main className="p-8 max-w-3xl mx-auto">
@@ -477,7 +574,32 @@ export default function Home() {
 }
 ```
 
-把 `[n]` 渲染为可点击 anchor，跳到底部引用并高亮 PDF 页（用 react-pdf）即可。
+> 引用解析协议说明：正文与引用同流传输时，`__CITATIONS__:` 首次出现的分片里 JSON 几乎必然**没传完**——
+> 在分帧循环里逐帧 `JSON.parse` 必抛 SyntaxError 且连正文都不渲染。上面改成"先收完整流、再一次性解析"，
+> 就是要跑的 demo 能真跑起来的最小改法；生产建议升级为 SSE 事件流（`event: citations` 单独发）。
+
+### 18.3 引用跳转：从口号到可运行
+
+`[n]` 要变成可点击跳转，最少三步（以 react-pdf 为例）：
+
+```tsx
+// 1) 把正文里的 [3] 替换成锚点链接（渲染前处理纯文本）
+function renderWithCites(text: string) {
+  return text.split(/(\[\d+\])/).map((seg, i) =>
+    /^\[\d+\]$/.test(seg)
+      ? <a key={i} href={`#cite-${seg.slice(1, -1)}`} className="text-blue-600">{seg}</a>
+      : seg
+  );
+}
+
+// 2) 引用列表每项挂同名 id，点击滚到对应引用
+<li id={`cite-${i+1}`} onClick={() => viewerRef.current?.scrollToPage(c.page)}>[{i+1}] {c.source} p.{c.page}</li>
+
+// 3) react-pdf 渲染引用指向的页码（viewerRef 联动滚动、高亮交给 react-pdf 的 search 插件）
+<Document file={cites[0]?.source}><Page pageNumber={cites[n-1]?.page ?? 1} /></Document>
+```
+
+原文高亮、跨文档定位属增量功能，先把「点 [n] 能看到出处页」跑通，AskMyDocs 的验收项就成立。
 
 ---
 

@@ -11,12 +11,12 @@ prerequisites:
 goals:
   - 理解 LLM 是什么、知道 2026 主流模型怎么选、能用 Anthropic API 写出带流式与缓存的 chat CLI
 outputs:
-  - Prompt 库
+  - Prompt 库骨架
 tags: [llm, anthropic, api, ollama, tokenizer]
 prev: "[[00-AI基础总纲]]"
 next: "[[02-Prompt工程进阶]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-03
 ---
 
 # 第 01 篇 · LLM 全景与 API
@@ -86,15 +86,15 @@ ChatGPT、Claude、Gemini 本质都在做这件事。
 
 ## 3. 2026 主流模型现状（重要！背下来）
 
-> 截至 2026 年 6 月，下面是真实在用的旗舰阵容。
+> 截至 2026 年 6 月，下面是真实在用的旗舰阵容（以 2026-06 快照为准；模型迭代快，选型前以各家官网最新发布为准）。
 
 ### 3.1 Claude（Anthropic）— 代码与 Agent 之王
 
 | 模型 | 定位 | 上下文 | 特点 |
 |---|---|---|---|
-| **Claude Opus 5.5.5** | 最强旗舰 | 1M | 长任务规划、复杂代码 |
-| **Claude Sonnet 5.5.5** | 主力 | 1M | 性价比之王，extended thinking |
-| **Claude Haiku 5.5.5** | 小快灵 | 200K | 高频调用、便宜快 |
+| **Claude Opus 5.5** | 最强旗舰 | 1M | 长任务规划、复杂代码 |
+| **Claude Sonnet 5.5** | 主力 | 1M | 性价比之王，extended thinking |
+| **Claude Haiku 5.5** | 小快灵 | 200K | 高频调用、便宜快 |
 
 亮点：1M 上下文、Tool Use 稳定、prompt caching 省钱、computer use。
 
@@ -123,8 +123,8 @@ ChatGPT、Claude、Gemini 本质都在做这件事。
 
 | 场景 | 推荐 |
 |---|---|
-| 写代码 / Agent | Claude Sonnet 5.5.5 |
-| 极致便宜批处理 | Haiku 4.5 / DeepSeek V3 |
+| 写代码 / Agent | Claude Sonnet 5.5 |
+| 极致便宜批处理 | Haiku 5.5 / DeepSeek V3 |
 | 多模态视频 | Gemini 2.5 Pro |
 | 离线 / 数据敏感 | Llama 4 本地 |
 | 中文创作 | Qwen 3 / Claude |
@@ -226,23 +226,39 @@ with client.messages.stream(
 
 ### 5.7 Extended Thinking（推理模式）
 
-Sonnet 4.5 支持显式"先想再答"：
+部分模型支持显式"先想再答"。写法随模型代际而不同，两种形态并列——报错就换另一种：
 
 ```python
+# 下面这段：extended thinking 的两种写法，适用不同代际的模型
 resp = client.messages.create(
     model="claude-sonnet-5-5",
     max_tokens=8192,
+    # 旧代际写法：显式给"草稿预算"
     thinking={"type": "enabled", "budget_tokens": 4000},
+    # 新代际写法（二选一，报错就换另一种）：
+    # thinking={"type": "adaptive"},   # 配合 output_config 的 effort 参数控制"想多少"
     messages=[{"role": "user", "content": "证明根号 2 是无理数"}],
 )
-for block in resp.content:
+for block in resp.content:               # thinking 块也在 content 里，按顺序打印
     if block.type == "thinking":
         print("【思考】", block.thinking)
     elif block.type == "text":
         print("【回答】", block.text)
 ```
 
-`budget_tokens` 是模型可以"在脑子里写草稿"的预算。
+`budget_tokens` 是旧写法下模型"在脑子里写草稿"的预算；新写法把"想多少"交给 `output_config` 的 effort 参数。
+
+计费要记准：**较新的模型会把思考内容作为 thinking 块保留在上下文中，多轮对话回传时按 input token 计费**，并不是"想完就扔、不计成本"：
+
+```python
+# 下面这段：thinking 场景下的两个好习惯
+# 1) 安全取文本——别赌 content[0] 一定是 text（前面可能是 thinking 块）
+text = next((b.text for b in resp.content if b.type == "text"), "")
+# 2) 回传历史时整体回填 resp.content，不改动、不挑拣块内容
+history.append({"role": "assistant", "content": resp.content})
+```
+
+本节 API 细节以 docs.claude.com 实时文档为准；Anthropic 迭代快，遇到 400 invalid_request_error 先查文档再怀疑自己。
 
 ### 5.8 错误处理
 
@@ -323,8 +339,10 @@ print(n.input_tokens)
 
 ```
 成本 = input_tokens × 单价_in + output_tokens × 单价_out
-       - cached_tokens × (1 - 0.1)   # 命中缓存只收 10%
+       + cached_tokens × 0.1 × 单价_in   # 命中缓存的输入按 10% 计费，不是减免
 ```
+
+注意三部分是**相加**：普通输入全价、输出全价、命中缓存的那部分输入只按 10% 单价收（`cached_tokens` 是命中缓存的那部分，不再重复算进 `input_tokens`）。举例：单价 in=3 / out=15（美元/百万 token），一次调用 input 10 万、output 1 万、命中缓存 5 万，成本 ≈ 0.30 + 0.15 + 5万×0.1×3/百万 = **0.465 美元**（若把缓存部分错按全价算会得到 0.60，凭空多出 30%）。
 
 每次调用前估一估，月底就不会被账单吓到。
 
@@ -437,7 +455,7 @@ if __name__ == "__main__":
 
 1. 把上面 CLI 加上 `/save filename.md`，把对话存成 Markdown。
 2. 给 system prompt 加一段 5000 字的"使用手册"，开 prompt cache，比较 1/2/10 次调用账单。
-3. 写一个脚本：读取一张图（图里是手写算式），调 Sonnet 4.5 算出结果。
+3. 写一个脚本：读取一张图（图里是手写算式），调当前旗舰（claude-sonnet-5-5）算出结果。
 4. 在 Ollama 上跑 Llama 4，让它和 Claude Haiku 回答同一个问题，肉眼对比。
 5. 用 `count_tokens` 估算一份 100 页 PDF 塞进 1M 上下文要花多少钱。
 

@@ -86,9 +86,7 @@ if (cluster.isPrimary) {
 }
 ```
 
-要点：worker 之间**不共享内存**，所以上一章 WebSocket 的内存 ConnectionManager 在多进程下
-各管各的——这正是第 04 篇 Redis Pub/Sub 存在的理由（两条知识在这里咬合）。生产上更常见的
-做法是让 **Nginx / Caddy / Fly 多 machine** 去分发，或者用 PM2 的 cluster 模式，
+要点：worker 之间**不共享内存**，所以上一章 WebSocket 的内存 ConnectionManager 在多进程下各管各的——这正是第 04 篇 Redis Pub/Sub 存在的理由（两条知识在这里咬合）。生产上更常见的做法是让 **Nginx / Caddy / Fly 多 machine** 去分发，或者用 PM2 的 cluster 模式，
 `node:cluster` 至少要知道原理。CPU 密集任务（图像、加解密）才用 `worker_threads`。
 
 ## 3. 现代 Node 项目脚手架
@@ -120,13 +118,13 @@ pnpm tsc --init  # 调到 "module": "ESNext", "moduleResolution": "Bundler"
 
 ## 4. 框架对比
 
-| 框架 | 风格 | 性能 | 生态 | 推荐度 |
-|---|---|---|---|---|
-| Express 5 | 老牌、回调 | 中 | 海量插件 | 维护老项目用 |
-| Fastify | schema 驱动 + 插件 | 高 | 完整 | 企业级首选 |
-| **Hono** | 类 Web Standards、轻 | 极高 | 增长快 | **2026 新项目首选** |
-| Elysia | Bun 原生、类型炫技 | 极高 | 还在长 | Bun 项目用 |
-| NestJS | 企业级 IoC | 中 | 完整 | 大团队、Java 风格 |
+| 框架        | 风格                | 性能  | 生态   | 推荐度            |
+| --------- | ----------------- | --- | ---- | -------------- |
+| Express 5 | 老牌、回调             | 中   | 海量插件 | 维护老项目用         |
+| Fastify   | schema 驱动 + 插件    | 高   | 完整   | 企业级首选          |
+| **Hono**  | 类 Web Standards、轻 | 极高  | 增长快  | **2026 新项目首选** |
+| Elysia    | Bun 原生、类型炫技       | 极高  | 还在长  | Bun 项目用        |
+| NestJS    | 企业级 IoC           | 中   | 完整   | 大团队、Java 风格    |
 
 Hono 优势：
 - API 像 Express 一样直观

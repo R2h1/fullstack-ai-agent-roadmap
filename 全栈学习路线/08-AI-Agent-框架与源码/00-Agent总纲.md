@@ -11,7 +11,7 @@ tags: [AI-Agent, MCP, LangGraph, 源码级]
 prev: "[[全栈学习路线/07-AI基础-Prompt与LLM/07-GitHub项目精选-LLM学习]]"
 next: "[[01-Agent全景与5模式]]"
 created: 2026-06-19
-updated: 2026-11-26
+updated: 2026-12-09
 ---
 
 # 第 08 章 · AI Agent 框架与源码（12 周）
@@ -46,17 +46,19 @@ updated: 2026-11-26
 | 第 11 篇 | 源码级 1：LangGraph 源码导读 | 源码注释 |
 | 第 12 篇 | 源码级 2：Claude Agent SDK / Code 源码 + 写 mini 版 | mini-agent-sdk |
 
+> ⏱️ 时间预算：教学约 200h + 考核 50-70h + 大项目 60-100h，按学习契约 27h/周约需 12-14 周。
+
 ## 📖 详细内容
 
 ### 第 01 篇 - Agent 全景
 
-**Anthropic 5 大模式（Building Effective Agents）：**
-1. **Augmented LLM** - LLM + 检索 + 工具
-2. **Prompt Chaining** - 顺序链
-3. **Routing** - 分类后路由到专门 prompt
-4. **Parallelization** - 并行（投票 / 分片）
-5. **Orchestrator-Workers** - 编排者 + 工作者
-6. **Evaluator-Optimizer** - 生成 + 评判循环
+**Anthropic 工作流 5 模式 + 基础原子（Building Effective Agents）：**
+0. **Augmented LLM** - LLM + 检索 + 工具（基础原子，不计入 5 模式）
+1. **Prompt Chaining** - 顺序链
+2. **Routing** - 分类后路由到专门 prompt
+3. **Parallelization** - 并行（投票 / 分片）
+4. **Orchestrator-Workers** - 编排者 + 工作者
+5. **Evaluator-Optimizer** - 生成 + 评判循环
 
 **Agent vs Workflow** 区别：
 - **Workflow**: 流程编排，控制权在代码
@@ -79,7 +81,7 @@ while True:
 
 亲手写一遍，再去看框架就秒懂。
 
-参考 Anthropic Cookbook 的 [agents](https://github.com/anthropics/anthropic-cookbook/tree/main/patterns/agents) 目录。
+参考 Anthropic Cookbook 的 [agents](https://github.com/anthropics/claude-cookbooks/tree/main/patterns/agents) 目录。
 
 ### 第 03 篇 - LangChain + LangGraph 入门
 - LangChain 现状（2026：核心已稳定，重心转向 LangGraph）
@@ -141,7 +143,7 @@ while True:
 - 写 100+ 行源码注释
 
 ### 第 12 篇 - Claude Agent SDK 源码 + 写 mini 版
-- 阅读 [`anthropic-quickstarts/agents`](https://github.com/anthropics/anthropic-quickstarts) 和 Claude Agent SDK
+- 阅读 [`claude-quickstarts/agents`](https://github.com/anthropics/claude-quickstarts)（原 anthropic-quickstarts，已改名）和 Claude Agent SDK
 - 用 < 500 行 Python 写一个 mini-agent-sdk，含：
   - Agent 定义
   - 工具注册
@@ -218,7 +220,7 @@ while True:
 
 ### 必读核心
 - 📖 [Building Effective Agents (Anthropic)](https://www.anthropic.com/research/building-effective-agents) - **第一原理**
-- 🛠️ [Anthropic Cookbook - Agents](https://github.com/anthropics/anthropic-cookbook/tree/main/patterns/agents)
+- 🛠️ [Anthropic Cookbook - Agents](https://github.com/anthropics/claude-cookbooks/tree/main/patterns/agents)
 - 📖 [Anthropic - Agentic Coding Best Practices](https://www.anthropic.com/engineering)
 - 📖 [LangGraph 官方文档](https://langchain-ai.github.io/langgraph/)
 - 📖 [MCP 官方文档](https://modelcontextprotocol.io)
@@ -227,7 +229,7 @@ while True:
 - 📖 [LangChain Python](https://python.langchain.com/)
 - 📖 [CrewAI Docs](https://docs.crewai.com/)
 - 📖 [AutoGen](https://microsoft.github.io/autogen/)
-- 📖 [Claude Agent SDK](https://docs.anthropic.com/en/api/agent-sdk/overview)
+- 📖 [Claude Agent SDK](https://docs.anthropic.com/en/api/agent-sdk/overview) - 文档随版本更新较快，具体 API 以实时文档为准
 - 📖 [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/)
 
 ### MCP
@@ -240,7 +242,7 @@ while True:
 
 ### 浏览器 / Computer Use
 - 🛠️ [browser-use](https://github.com/browser-use/browser-use)
-- 🛠️ [Anthropic Computer Use Quickstart](https://github.com/anthropics/anthropic-quickstarts/tree/main/computer-use-demo)
+- 🛠️ [Anthropic Computer Use Quickstart](https://github.com/anthropics/claude-quickstarts/tree/main/computer-use-demo)
 
 ### 评测 / 可观测
 - 🛠️ [Langfuse](https://github.com/langfuse/langfuse) - 开源

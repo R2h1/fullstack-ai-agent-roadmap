@@ -15,7 +15,7 @@ tags: [agent, anthropic, building-effective-agents, 全景]
 prev: "[[00-Agent总纲]]"
 next: "[[02-手写Agent不用框架]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 # 第 01 篇 · Agent 全景与 5 大模式
@@ -88,6 +88,15 @@ updated: 2026-11-23
 
 > 出自 Anthropic 官方博客《Building Effective Agents》，是工业界事实标准。
 
+> ⚠️ **取文本的安全写法（下面所有示例通用）**
+> 示例里简写的 `resp.content[0].text` 只是最顺的情况：一旦模型先返回 `thinking` 块、
+> 或输出被截断后首块不是文本，就会直接抛 `AttributeError`。生产代码应过滤块类型再取：
+> ```python
+> def text_of(resp) -> str:
+>     return next((b.text for b in resp.content if b.type == "text"), "")
+> ```
+> 为省篇幅，下文示例仍写 `content[0].text`，落地时请换成上面这个 `text_of(resp)`。
+
 ### 0. 基础原子：Augmented LLM
 
 LLM ＋ **检索 ＋ 工具 ＋ 记忆**。这是后面所有模式的"原子"。
@@ -124,19 +133,19 @@ def write_blog(topic: str) -> str:
     outline = client.messages.create(
         model="claude-sonnet-5-5", max_tokens=512,
         messages=[{"role": "user", "content": f"为「{topic}」写大纲"}]
-    ).content[0].text
+    ).content[0].text  # 简写：生产代码用 §四 开头的 text_of()，下同
 
     # Step 2: 正文
     draft = client.messages.create(
         model="claude-sonnet-5-5", max_tokens=2048,
         messages=[{"role": "user", "content": f"按大纲写正文：\n{outline}"}]
-    ).content[0].text
+    ).content[0].text  # 简写，见 §四 开头说明
 
     # Step 3: 校对
     final = client.messages.create(
         model="claude-sonnet-5-5", max_tokens=2048,
         messages=[{"role": "user", "content": f"校对并润色：\n{draft}"}]
-    ).content[0].text
+    ).content[0].text  # 简写，见 §四 开头说明
 
     return final
 ```
@@ -157,7 +166,7 @@ def route(user_msg: str):
             "role": "user",
             "content": f"分类：{user_msg}\n选项：[退款/技术/咨询]\n只输出标签。"
         }]
-    ).content[0].text.strip()
+    ).content[0].text.strip()  # 简写，见 §四 开头说明
 
     if "退款" in cls:
         return refund_agent(user_msg)
@@ -185,7 +194,7 @@ async def review_one(code: str, aspect: str):
         model="claude-sonnet-5-5", max_tokens=512,
         messages=[{"role": "user", "content": f"从{aspect}角度审查代码：\n{code}"}]
     )
-    return aspect, r.content[0].text
+    return aspect, r.content[0].text  # 简写，见 §四 开头说明
 
 async def parallel_review(code):
     aspects = ["安全性", "性能", "可读性"]
@@ -205,7 +214,7 @@ def orchestrator(goal: str):
     plan = client.messages.create(
         model="claude-sonnet-5-5", max_tokens=512,
         messages=[{"role": "user", "content": f"把任务「{goal}」拆成 3-5 个独立子任务，输出 JSON 数组"}]
-    ).content[0].text
+    ).content[0].text  # 简写，见 §四 开头说明
     subtasks = json.loads(plan)
 
     # 工人并行执行
@@ -215,11 +224,11 @@ def orchestrator(goal: str):
     final = client.messages.create(
         model="claude-sonnet-5-5", max_tokens=2048,
         messages=[{"role": "user", "content": f"根据子结果汇总最终答案：\n{results}"}]
-    ).content[0].text
+    ).content[0].text  # 简写，见 §四 开头说明
     return final
 ```
 
-**适合**：研究报告、多文件代码改动、复杂调度。**Claude Code、Cursor 内部都用这个模式**。
+**适合**：研究报告、多文件代码改动、复杂调度。公开分享与工程博客显示，Claude Code、Cursor 这类编码 Agent 采用了相近的编排模式（非官方架构文档，需外部核实）。
 
 ### 5. Evaluator-Optimizer（生成-评判循环）
 
@@ -234,14 +243,14 @@ def write_with_review(prompt: str, max_rounds=3):
             model="claude-sonnet-5-5", max_tokens=1024,
             messages=[{"role": "user",
                        "content": f"任务：{prompt}\n上一版：{draft}\n请生成或改进"}]
-        ).content[0].text
+        ).content[0].text  # 简写，见 §四 开头说明
 
         # 评判
         verdict = client.messages.create(
             model="claude-sonnet-5-5", max_tokens=256,
             messages=[{"role": "user",
                        "content": f"评分（PASS/FAIL + 理由）：\n{draft}"}]
-        ).content[0].text
+        ).content[0].text  # 简写，见 §四 开头说明
 
         if "PASS" in verdict:
             return draft
@@ -271,6 +280,9 @@ def agent_loop(user_msg, tools):
 ```
 
 **这就是第 02 篇要展开手写的核心。**
+
+> ⚠️ 注意上面这个循环**没有上限**：模型一直调工具就会一直转，死循环烧钱。
+> 最小护栏版见 §八 末尾；完整的步数/成本预算类在第 02 篇 §十。
 
 ---
 
@@ -329,6 +341,29 @@ def agent_loop(user_msg, tools):
 
 把代码放到 `demos/` 目录下，每个一个文件夹，附 README。
 
+### 必做：给 Agent 循环加护栏（对应 checklist「设过步数上限」）
+
+§四 末尾那个裸 `while True` 不能直接上生产。最小护栏版——只数步数，超了返回「未完成」交人工：
+
+```python
+def agent_loop_guarded(user_msg, tools, max_steps=10):
+    # 下面这段：给自主循环加步数上限，防死循环烧钱
+    messages = [{"role": "user", "content": user_msg}]
+    for step in range(max_steps):          # 坑：不设上限时，模型反复调工具会无限烧钱
+        r = client.messages.create(
+            model="claude-sonnet-5-5", max_tokens=2048,
+            tools=tools, messages=messages
+        )
+        messages.append({"role": "assistant", "content": r.content})
+        if r.stop_reason == "end_turn":
+            return r                       # 正常完成
+        tool_results = [run_tool(b) for b in r.content if b.type == "tool_use"]
+        messages.append({"role": "user", "content": tool_results})
+    return {"status": "未完成", "reason": f"达到步数上限 {max_steps}，交人工"}
+```
+
+跑通后**真的触发一次**：故意给一个 10 步做不完的任务，确认返回「未完成」而不是继续烧钱。完整的步数 + 美元成本预算类（`Budget`）见第 02 篇 §十。
+
 ---
 
 ## 九、✅ 本周 Checklist
@@ -360,7 +395,7 @@ def agent_loop(user_msg, tools):
 ## 十一、📚 参考与延伸阅读
 
 - Anthropic《Building Effective Agents》—— 5 大模式原文：<https://www.anthropic.com/engineering/building-effective-agents>
-- Anthropic Cookbook · Agents / Prompt Engineering 章：<https://github.com/anthropics/anthropic-cookbook>
+- Anthropic Cookbook · Agents / Prompt Engineering 章：<https://github.com/anthropics/claude-cookbooks>
 - Anthropic《How we built our multi-agent research system》—— 多 Agent 的真实工程与成本数据：<https://www.anthropic.com/engineering/multi-agent-research-system>
 - LangChain 文档 · Multi-agent：<https://docs.langchain.com/oss/python/langchain/multi-agent>
 - 本路线第 02 篇（同一批模式的手写版对照）、第 07 篇（多 Agent 深化）

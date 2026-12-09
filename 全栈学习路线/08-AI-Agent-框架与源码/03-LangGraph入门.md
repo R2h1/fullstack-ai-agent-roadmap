@@ -15,7 +15,7 @@ tags: [langgraph, langchain, state-machine, agent-framework]
 prev: "[[02-手写Agent不用框架]]"
 next: "[[04-LangGraph进阶]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 # 第 03 篇 · LangGraph 入门
@@ -31,9 +31,11 @@ updated: 2026-11-23
 | 定位 | LLM 调用链工具箱 | 状态机式 Agent 框架 |
 | 抽象 | Chain / Runnable | Graph / Node / Edge |
 | 适合 | 简单顺序流 | 循环、分支、多 Agent |
-| 现状 | 老牌、API 偏冗杂 | LangChain 团队 2024 主推、事实标准 |
+| 现状 | 老牌、API 偏冗杂 | LangChain 团队 2024 推出，现已是 Agent 编排的事实标准 |
 
 **结论：写 Agent 直接用 LangGraph，不用纠结 LangChain。**
+
+> 📌 关于总纲旧版列过的 **LCEL**（LangChain Expression Language，`prompt | llm | parser` 管道）：LangChain v1 起在 Agent 场景已被边缘化，官方路径就是直接用 LangGraph 编排，本篇不再展开；维护老代码遇到它时查 §十六 的迁移指南。
 
 ---
 
@@ -42,9 +44,9 @@ updated: 2026-11-23
 1. **状态机心智模型**：和真实 Agent 工作方式一致。
 2. **持久化（Checkpointer）**：内建 SQLite/Postgres 存档，断点恢复。
 3. **Human-in-the-loop**：内建 `interrupt()`，比手写优雅。
-4. **可视化（LangGraph Studio）**：图能在 IDE 里实时看见。
-5. **生态大**：Anthropic / OpenAI / 各厂自家 Agent 也用它的运行时。
-6. **部署（LangGraph Cloud / Server）**：写完直接上线。
+4. **可视化（LangGraph Studio）**：起本地服务后可视化调试图（详见第 04 篇）。
+5. **生态成熟**：社区与案例多（LinkedIn / Uber 等公开分享过 LangGraph 生产实践），文档与集成面广。
+6. **部署（LangGraph Platform）**：官方托管形态有 Cloud / Self-Hosted 两种，写完直接上线。
 
 类比：**LangGraph 是 Agent 界的 React**——不是必需品，但是事实标准。
 
@@ -53,7 +55,10 @@ updated: 2026-11-23
 ## 三、安装
 
 ```bash
-pip install langgraph langchain-anthropic langchain-core
+# 下面这段：四个包都要装。
+#坑：langgraph 的依赖树里【不含】langchain 本体——少了它，§十一 的
+#    `from langchain.agents import create_agent` 会直接 ModuleNotFoundError。
+pip install langgraph langchain langchain-anthropic langchain-core
 export ANTHROPIC_API_KEY=...
 ```
 
@@ -304,7 +309,7 @@ for m in result["messages"]:
 
 **3 行配工具，Agent 就有了**。这是日常最常用的捷径。
 
-> ⚠️ **别在生产里裸写 `eval(expr)`**。工具入参直接来自模型输出，等于把 `__import__`、`open` 全交出去了 —— 模型被诱导执行一次 `eval("__import__('os').system('rm -rf /')")` 就完蛋。上面的 `_safe_eval` 先用 `ast` 白名单把语法限死在四则运算，再关掉 `__builtins__`。真实项目里更推荐：① 换成 `sympy` / `simpleeval` 这类表达式求值库；② 或干脆不给模型"算任意表达式"的能力，只暴露 `add/mul/...` 这类固定工具。
+> ⚠️ **别在生产里裸写 `eval(expr)`**。工具入参直接来自模型输出，等于把 `__import__`、`open` 全交出去了 —— 模型被诱导执行一次 `eval("__import__('os').system('rm -rf /')")` 就完蛋。上面的 `_safe_eval` 先用 `ast` 白名单把语法限死在四则运算，再关掉 `__builtins__`。注意白名单里的 `ast.Pow` 仍留了一个 DoS 面：`2**10000000` 这类超大指数能过校验并真算，生产里还应限制指数/操作数规模，或直接用 simpleeval。真实项目里更推荐：① 换成 `sympy` / `simpleeval` 这类表达式求值库；② 或干脆不给模型"算任意表达式"的能力，只暴露 `add/mul/...` 这类固定工具。
 
 ---
 
@@ -349,8 +354,8 @@ agent = g.compile()
 |---|---|
 | Prompt Chaining | `START → outline → write → polish → END` |
 | Routing | `START → classify → 条件边 → faq/tech/refund → END` |
-| Parallelization | START 后三条边并行到三个翻译节点，再汇合到 merge |
-| Orchestrator-Workers | orchestrator 用 `Send` API 派 N 个 worker，再 reducer 汇合（第 04 篇详细讲）|
+| Parallelization | START 后三条边并行到三个翻译节点，再汇合到 merge。⚠️ 三个并行节点都写 `merged` 这类同一字段时，该字段必须声明成 `Annotated[list, add]` 这类带 reducer 的通道——§十 讲的 reducer 在这里不是可选项：fan-in 汇合时同一个普通字段被并行写两次，compile 能过、一 invoke 就抛 `InvalidUpdateError`（与第 04 篇的 fan-in 陷阱同源，届时细讲） |
+| Orchestrator-Workers | ⏳ **选做，第 04 篇讲完 `Send` 再做**：orchestrator 用 `Send` API 派 N 个 worker，再 reducer 汇合（第 04 篇详细讲）|
 | Evaluator-Optimizer | `gen → eval`，eval 条件边：PASS→END，FAIL→gen |
 
 跑通后对比第 01 篇纯 SDK 版本的代码量和清晰度。
@@ -365,7 +370,7 @@ agent = g.compile()
 - [ ] 知道 reducer 怎么用，`add_messages` 用过
 - [ ] `create_agent` 跑通
 - [ ] 自己画的 ToolNode + LLM 图跑通
-- [ ] 5 模式 LangGraph 版全部跑通
+- [ ] 4/5 模式 LangGraph 版跑通（Orchestrator-Workers 依赖 `Send`，留到学完第 04 篇后补做）
 - [ ] 能解释 reducer 到底解决了什么问题（覆盖 vs 追加）
 - [ ] 跑过一次 `recursion_limit` 触发，并知道怎么改
 - [ ] 知道 `create_agent`（快捷）和自己画图各适合什么场景
@@ -378,9 +383,9 @@ agent = g.compile()
 |---|---|---|
 | `messages` 里只剩最后一条 | state 字段没有配 reducer，后写覆盖先写 | 用 `MessagesState`，或给字段加 `Annotated[list, add_messages]` |
 | `add_conditional_edges` 报 key 不匹配 | 条件函数返回值不在映射字典里 | 返回值必须与映射的 key 完全一致（`"tools"` / `END`） |
-| `RecursionError` / 死循环 | 条件边回到了自己却没有出口 | 补终止条件，并显式设 `app.invoke(..., {"recursion_limit": 25})` |
-| 节点写了但没生效 | 节点函数返回了整个 state 或返回非 dict | 节点只返回**变化的键**：`return {"messages": [...]}` |
-| state 类型报错 | 用了 dataclass / Pydantic 模型当 state | LangGraph v1 的 state 用 TypedDict（普通 dict）即可 |
+| `RecursionError` / 死循环 | 条件边回到了自己却没有出口 | 补终止条件，并显式设 `app.invoke(..., {"recursion_limit": 25})`。注意新版默认上限已远高于 25（实测当前版本默认 10007），靠默认值兜死循环等于先烧万级步骤，生产必须显式设低 |
+| 节点写了但没生效 | 节点没连入边，或配了 `add` 类 reducer 却返回全量 state 导致重复追加 | 节点只返回**变化的键**：`return {"messages": [...]}`；并检查 `add_edge` 是否把它接进了图 |
+| state 类型报错 | 字段缺省值没给、或节点返回的键不在 schema 里 | TypedDict 是最省事的写法；Pydantic / dataclass 当 state 同样支持（实测可跑），只是校验更严格、字段缺省写法略有差异 |
 | `create_agent` 传了 ToolNode 报错 | v1 的 `tools` 只接受工具列表 | `create_agent(llm, tools=[BaseTool...])`；ToolNode 只能自己 `add_node` |
 | 工具结果对不上号 | 工具名或 tool_call id 拼错 | 用 `tools_by_name[call["name"]]`，回填时带上原始 `tool_call["id"]` |
 
@@ -391,7 +396,7 @@ agent = g.compile()
 - LangGraph 官方文档（v1）：<https://docs.langchain.com/oss/python/langgraph>
 - LangChain v1 迁移指南（`create_react_agent` → `create_agent`、middleware）：<https://docs.langchain.com/oss/python/migrate/langchain-v1>
 - LangGraph 源码 · `prebuilt/tool_node.py`、`graph/state.py`：<https://github.com/langchain-ai/langgraph>
-- LangGraph 教程 · *Build a chatbot*
+- LangGraph 教程 · *Build a chatbot*（官方 Quickstart）：<https://docs.langchain.com/oss/python/langgraph/quickstart>
 - 本路线第 02 篇（对照手写版）、第 04 篇（子图 / Send / Checkpointer）
 
 下一周：**子图、Send、Checkpointer、人工审批、Streaming、Studio**——LangGraph 进阶全家桶。

@@ -5,6 +5,8 @@ chapter: "08"
 chapter_title: AI Agent 框架与源码
 order: 8
 week: 7
+estimated_hours: 16
+difficulty: ⭐⭐⭐⭐
 prerequisites:
   - 第 06 篇
 outputs:
@@ -13,7 +15,7 @@ tags: [agent, multi-agent, crewai, autogen, langgraph]
 prev: "[[06-Claude与OpenAI-Agent-SDK]]"
 next: "[[08-浏览器与Computer-Use]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 # 第 07 篇 · 多 Agent 协作
@@ -101,20 +103,36 @@ updated: 2026-11-23
 
 | 拓扑 | 适用 | 复杂度 |
 | --- | --- | --- |
-| Supervisor | 90% 业务场景 | 低 |
+| Supervisor | 多数业务场景（经验值，非统计结论） | 低 |
 | Hierarchical | 大型任务、组织模拟 | 中 |
 | Swarm | 创意、不确定路径 | 高 |
 
-**新手建议**：90% 情况用 Supervisor，剩下 10% 再考虑别的。
+**新手建议**：多数情况（经验值）用 Supervisor，剩下的再考虑别的。
 
 ## 3. CrewAI 入门
 
 ### 3.1 安装
 
 ```bash
-pip install 'crewai[tools]'==0.80.0
+# macOS / Linux（Windows 读者看下面 PowerShell 写法）
+pip install -U "crewai[tools]"
 export OPENAI_API_KEY=sk-xxx
+export SERPER_API_KEY=xxx      # 用到 SerperDevTool 就必须配，否则运行即报错
 ```
+
+```powershell
+# Windows PowerShell
+pip install -U "crewai[tools]"
+$env:OPENAI_API_KEY="sk-xxx"
+$env:SERPER_API_KEY="xxx"
+```
+
+> 版本说明：早年的教程钉 `crewai==0.80.0`（2024-11 发布），那是两年前的老版本；
+> 现在 PyPI 上的当前版是 **1.x**（本章写作时 PyPI latest 为 1.15.50）。
+> CrewAI **0.80 → 1.x 的 API 基本兼容**（`Agent` / `Task` / `Crew` / `Process` /
+> `context=` / `kickoff(inputs=...)` 的用法都没变），所以旧代码照抄一般还能跑，
+> 但新项目请直接 `pip install -U "crewai[tools]"` 拿当前版。
+> 注意 `crewai-tools` 的版本必须和 `crewai` 对齐，钉死某个旧版本号会让 pip 反复回溯解析。
 
 ### 3.2 四大核心概念
 
@@ -129,13 +147,19 @@ export OPENAI_API_KEY=sk-xxx
 from crewai import Agent, Task, Crew, Process
 from crewai_tools import SerperDevTool, WebsiteSearchTool
 
+# 每个 Agent 都要显式写 llm：CrewAI 不写会用包内置的 DEFAULT_LLM_MODEL
+# （1.15.50 里是 "gpt-6-luna"，是个早就该淘汰的旧名），不要依赖默认值。
+# 这里统一用 LiteLLM 风格的模型串 "厂商/模型名"。
+LLM = "anthropic/claude-sonnet-5-5"
+
 search = SerperDevTool()
 web = WebsiteSearchTool()
 
 planner = Agent(
     role="选题策划",
     goal="为科技博客挑选有传播力的选题",
-    backstory="你做过 5 年新媒体主编，对热点敏锐",
+    backstory="你做过 5 年新媒体主编，对热点敏锐。只做选题和大纲，绝不写正文、绝不编造数据。",
+    llm=LLM,
     tools=[search],
     allow_delegation=False,
     verbose=True,
@@ -144,7 +168,8 @@ planner = Agent(
 researcher = Agent(
     role="资料研究员",
     goal="为选题搜集 5 条以上权威资料",
-    backstory="你是图书馆学博士，擅长挖一手信息",
+    backstory="你是图书馆学博士，擅长挖一手信息。只搜集并给出来源，绝不下笔写稿。",
+    llm=LLM,
     tools=[search, web],
     allow_delegation=False,
     verbose=True,
@@ -153,7 +178,8 @@ researcher = Agent(
 writer = Agent(
     role="科技作者",
     goal="写出 1500 字、有观点的中文文章",
-    backstory="你是公众号 10w+ 作者，文风干练有梗",
+    backstory="你是公众号 10w+ 作者，文风干练有梗。只负责成文，绝不自行搜索、绝不给出买卖建议。",
+    llm=LLM,
     allow_delegation=False,
     verbose=True,
 )
@@ -161,7 +187,8 @@ writer = Agent(
 critic = Agent(
     role="主编",
     goal="对稿件提出修改意见，确保事实准确",
-    backstory="你是前财经周刊主编，眼里揉不得沙子",
+    backstory="你是前财经周刊主编，眼里揉不得沙子。只挑错和提修改意见，绝不替作者重写全文。",
+    llm=LLM,
     allow_delegation=False,
     verbose=True,
 )
@@ -207,13 +234,43 @@ print(result)
 - `hierarchical`：必须传 `manager_llm`，由一个 manager Agent 决定派谁干
 
 ```python
+# hierarchical 的完整可跑小例：2 个 Agent + 1 个总任务
+from crewai import Agent, Task, Crew, Process
+
+LLM = "anthropic/claude-sonnet-5-5"
+
+researcher = Agent(
+    role="资料研究员",
+    goal="搜集事实",
+    backstory="只搜集，绝不成文",
+    llm=LLM,
+    verbose=True,
+)
+writer = Agent(
+    role="作者",
+    goal="写成文",
+    backstory="只成文，绝不自行搜索",
+    llm=LLM,
+    verbose=True,
+)
+
+t_overall = Task(
+    description="写一篇 800 字的文章，主题：{topic}",
+    expected_output="一篇文章 markdown",
+)
+
 crew = Crew(
-    agents=[researcher, writer, critic],
+    agents=[researcher, writer],
     tasks=[t_overall],
     process=Process.hierarchical,
-    manager_llm="gpt-6.2-sol",
+    manager_llm="gpt-5",       # 层级模式必须给 manager 一个模型
+    verbose=True,
 )
+print(crew.kickoff(inputs={"topic": "AI Agent 的现状"}))
 ```
+
+> 注意：`hierarchical` 下 manager 自己会拆 task 并派给下面的人，
+> 所以 `t_overall` 是"总任务"，不要再手动拆成 t1/t2 塞进 `tasks=`。
 
 ## 4. AutoGen v0.4 入门
 
@@ -221,15 +278,25 @@ crew = Crew(
 
 AutoGen 在 2025 年初做了重写，从同步 API 改为异步 + actor 模型，老代码（v0.2）大幅不兼容。本章基于 v0.4。
 
+> ⚠️ **上游现状（2026-12）**：`microsoft/autogen` 仓库**已归档**（GitHub `archived=true`，2026-11 停更）。
+> 好消息是 **PyPI 上的包仍在维护到 0.7.x**，本章讲的 v0.4+ API 依旧能装能跑；
+> 但要知道它的去向：**后继是 Microsoft Agent Framework**（微软新的 Agent 框架），
+> 社区另有 **AG2** 分支（原 AutoGen 团队 fork 出来的活跃分支，类名沿用 `autogen` 前缀的旧写法）。
+> 本章仍用原版 `autogen-agentchat` 教学（它的多 Agent 群聊抽象更成体系），
+> 但**新项目要动手前先确认一下上游状态**，别把归档仓库当成在演进的框架。
+
 ```bash
 pip install "autogen-agentchat>=0.4" "autogen-ext[openai]>=0.4"
+# 需要本地/Docker 代码执行沙箱（§4.4）时，必须额外装 docker extra：
+pip install "autogen-ext[docker]>=0.4"
 ```
 
 ### 4.2 核心概念
 
 - **AssistantAgent**：能调工具的 LLM Agent
-- **UserProxyAgent**：代表"人"，可执行代码
-- **GroupChat / RoundRobinGroupChat / SelectorGroupChat**：群聊容器
+- **UserProxyAgent**：代表"人"，负责输入与审批；**代码执行在 v0.4 已归 `CodeExecutorAgent`**（v0.2 时代的老印象是"UserProxy 能执行代码"）
+- **RoundRobinGroupChat / SelectorGroupChat**：群聊容器
+  （`GroupChat` 是 **v0.2 的旧类名**，v0.4 把它拆成了这两种：前者按固定顺序轮流发言，后者由模型每轮挑下一个发言者）
 - **Termination**：停止条件（如关键词出现 / 轮数到）
 
 ### 4.3 完整代码：模拟产品需求评审会
@@ -241,7 +308,7 @@ from autogen_agentchat.teams import SelectorGroupChat
 from autogen_agentchat.conditions import TextMentionTermination, MaxMessageTermination
 from autogen_ext.models.openai import OpenAIChatCompletionClient
 
-model = OpenAIChatCompletionClient(model="gpt-6-luna")
+model = OpenAIChatCompletionClient(model="gpt-5")
 
 pm = AssistantAgent(
     name="PM",
@@ -273,56 +340,214 @@ team = SelectorGroupChat(
 )
 
 async def main():
-    await team.run_stream(task="评审需求：给我们 SaaS 产品加一个 AI 周报功能")
+    # 坑：run_stream() 是 async generator，不能 await（await 会报
+    # TypeError: object async_generator can't be used in 'await' expression）。
+    # 要的是"一边跑一边拿消息"，所以用 async for。
+    async for message in team.run_stream(task="评审需求：给我们 SaaS 产品加一个 AI 周报功能"):
+        print(message.content)
 
 asyncio.run(main())
 ```
 
+> 想一次拿到完整结果再处理，用 **`result = await team.run(task=...)`**——
+> `run()` 才是可 await 的，它返回 `TaskResult`（含 `.messages`）。
+> 记忆法：`run_stream` 配 `async for`，`run` 配 `await`。
+
 ### 4.4 Code Execution Agent
 
-AutoGen 自带本地 / Docker 沙箱执行：
+AutoGen 自带本地 / Docker 沙箱执行。**要跑 §4.4 这段必须先装 `autogen-ext[docker]` extra**，
+否则 `from autogen_ext.code_executors.docker import ...` 会直接
+`ModuleNotFoundError: No module named 'docker'`。
 
 ```python
+import asyncio
+from autogen_agentchat.agents import AssistantAgent, CodeExecutorAgent
+from autogen_agentchat.teams import SelectorGroupChat
+from autogen_agentchat.conditions import MaxMessageTermination
 from autogen_ext.code_executors.docker import DockerCommandLineCodeExecutor
-executor = DockerCommandLineCodeExecutor(image="python:3.13-slim")
+from autogen_ext.models.openai import OpenAIChatCompletionClient
+
+model = OpenAIChatCompletionClient(model="gpt-5")
+
+designer = AssistantAgent(
+    name="Designer",
+    model_client=model,
+    system_message="你是 UX 设计师，关心交互流程与可用性。",
+)
+
+async def main():
+    # executor 是异步上下文管理器：用 async with 包住，退出时容器自动清理
+    async with DockerCommandLineCodeExecutor(image="python:3.13-slim", timeout=60) as executor:
+        # 关键 3 行：把 executor 接进 Agent，否则它建了也白建
+        engineer = CodeExecutorAgent(
+            name="Engineer",
+            model_client=model,
+            code_executor=executor,          # ← 让 Engineer 真把代码跑起来
+            system_message="你是后端工程师。写代码验证可行性，先运行再回答。",
+        )
+        team = SelectorGroupChat(
+            participants=[engineer, designer],   # ← 把 Engineer 放进 participants
+            model_client=model,
+            # 必须给停止条件：CodeExecutorAgent 会一直写代码→跑代码→看结果地循环，
+            # 没有上限就会把 token 和容器 CPU 烧光
+            termination_condition=MaxMessageTermination(20),
+        )
+        async for message in team.run_stream(task="估算每天 10 万条周报生成的算力成本"):
+            print(message.content)
+
+asyncio.run(main())
 ```
 
-让 Engineer Agent 真的把代码跑起来再回答可行性。
+> 不用 Docker 也可以：`from autogen_ext.code_executors.local import LocalCommandLineCodeExecutor`
+> 在本机直接跑代码（更方便，但没有隔离）。
+>
+> 沙箱安全：生产环境记得给容器加 `--network none`、只读文件系统、内存与超时上限
+> （见 §12 常见错误表最后一行）。学习阶段至少把 `timeout` 设小一点。
 
 ## 5. LangGraph 多 Agent 模式
 
-### 5.1 Supervisor 模式
+```bash
+pip install langgraph langchain langchain-anthropic
+```
+
+### 5.1 Supervisor 模式（原生写法，可直接跑）
+
+LangGraph 原生就能写 Supervisor，不用任何第三方 supervisor 库：
+**一个 supervisor 节点决定下一个 worker，worker 干完把控制权交回 supervisor**。
 
 ```python
-from langgraph.graph import StateGraph, END
-from typing import TypedDict, Literal
+from typing import Annotated, Literal, TypedDict
+
+from langchain.chat_models import init_chat_model
+from langchain_core.messages import AIMessage
+from langgraph.graph import END, StateGraph
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, Field
+
+# 模型按需替换：anthropic: / openai: / deepseek: 等（要装对应的 langchain-* 包）
+llm = init_chat_model("anthropic:claude-sonnet-5-5")
+
+
+class Route(BaseModel):
+    """让 LLM 用结构化输出选下一个 worker，比解析自由文本稳。"""
+
+    next: Literal["researcher", "writer", "FINISH"] = Field(
+        description="下一个该干活的 worker；资料够了就选 FINISH"
+    )
+
 
 class S(TypedDict):
-    messages: list
+    # reducer 必须挂：多个 worker 都要往 messages 里写，不挂会互相覆盖
+    messages: Annotated[list, add_messages]
     next: str
 
-def supervisor(s: S):
+
+def supervisor(s: S) -> dict:
     # 让 LLM 决定下一个 worker
-    decision = call_llm_route(s["messages"])  # 返回 "researcher" / "writer" / "FINISH"
+    decision = llm.with_structured_output(Route).invoke(s["messages"]).next
     return {"next": decision}
 
-def researcher(s): ...
-def writer(s): ...
+
+def researcher(s: S) -> dict:
+    return {"messages": [AIMessage(content="[researcher] 查到的资料：……")]}
+
+
+def writer(s: S) -> dict:
+    return {"messages": [AIMessage(content="[writer] 写好的稿子：……")]}
+
 
 g = StateGraph(S)
 g.add_node("supervisor", supervisor)
 g.add_node("researcher", researcher)
 g.add_node("writer", writer)
 g.set_entry_point("supervisor")
+# 条件边：supervisor 说 next 是谁，就去哪个节点；FINISH 直接结束
 g.add_conditional_edges(
     "supervisor",
     lambda s: s["next"],
     {"researcher": "researcher", "writer": "writer", "FINISH": END},
 )
+# worker 干完把控制权交回 supervisor（这就是 Supervisor 的定义）
 g.add_edge("researcher", "supervisor")
 g.add_edge("writer", "supervisor")
 app = g.compile()
+
+result = app.invoke({"messages": [("user", "写一篇 1500 字的 Agent 教程")]})
+print(result["messages"][-1].content)
 ```
+
+**三个要点**
+
+1. `messages` 挂 `Annotated[list, add_messages]` reducer——不挂的话后写的 worker 会覆盖先写的
+   （这是 §12 常见错误表里"并行结果只剩最后一个"的正解）。
+2. `with_structured_output(Route)` 比让 LLM 输出纯文本再正则解析可靠得多；
+   用 `Literal` 限定取值，`add_conditional_edges` 的映射表才接得上。
+3. **必须设终止出口**：`FINISH → END`，再加 `max_turns` / 超时兜底，
+   否则 LLM 选不出 FINISH 就会无限循环（§2.3 讲的 Swarm 死循环，同一个坑）。
+
+> `create_react_agent` / `create_agent` 在 LangGraph 1.x 已迁移到 `langchain.agents`
+> （`from langchain.agents import create_agent`；`from langgraph.prebuilt import create_react_agent`
+> 仍可用但会打弃用警告）。
+
+### 5.1.1 另一种 Supervisor：agent-as-tool
+
+除了"条件边路由"，官方现在更推荐 **把 worker 包装成工具交给 supervisor**——
+supervisor 手里拿着"research / write"两个工具，自己决定调哪个、什么时候收工。
+这个写法**不需要写图**，就是普通的多 Agent 组合：
+
+```python
+from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
+from pydantic import BaseModel, Field
+
+llm = init_chat_model("anthropic:claude-sonnet-5-5")
+
+
+class Task(BaseModel):
+    """交给子 Agent 的任务描述。"""
+
+    question: str = Field(description="要交给这个子 Agent 的一句话任务")
+
+
+# 1) 先造两个"专业" Agent
+researcher = create_agent(
+    llm, tools=[], name="researcher", system_prompt="你是资料研究员，只调研、只给来源。"
+)
+writer = create_agent(
+    llm, tools=[], name="writer", system_prompt="你是作者，只成文、不自行搜索。"
+)
+
+# 2) 把它们变成 supervisor 可以调用的工具
+research_tool = researcher.as_tool(
+    name="research", description="需要查资料时调用", args_schema=Task
+)
+write_tool = writer.as_tool(
+    name="write", description="需要成文时调用", args_schema=Task
+)
+
+# 3) supervisor 自己就是一个 Agent，工具列表里是上面两个
+supervisor = create_agent(
+    llm,
+    tools=[research_tool, write_tool],
+    system_prompt="你是 Supervisor。只调度：需要资料就调 research，需要成文就调 write，够了就直接给最终答复。",
+)
+
+result = supervisor.invoke({"messages": [("user", "写一篇 1500 字的 Agent 教程")]})
+print(result["messages"][-1].content)
+```
+
+**两种写法怎么选**
+
+| | 条件边路由（§5.1） | agent-as-tool（本节） |
+|---|---|---|
+| 状态 | 显式 `StateGraph`，看得见每一步 | 隐式，全在 Agent 循环里 |
+| 落点 | 要精确控制流程、要持久化/回放 | 只是"谁给谁干活"，不想画图 |
+| 代码量 | 多（要写节点和边） | 少（几个 `create_agent` + `as_tool`） |
+| 官方现状 | 一直可用 | **官方现在主推这条** |
+
+> ⚠️ 老的 `langchain-ai/langgraph-supervisor` 库**已归档**（2026-07 停更），
+> 官方 README 明言不再主推、建议改用 tool-calling 方式实现 supervisor——
+> 也就是本节这种 agent-as-tool 写法。详见 §13 参考链接。
 
 ### 5.2 Hierarchical（嵌套子图）
 
@@ -347,7 +572,7 @@ to_engineer = create_handoff_tool(agent_name="engineer")
 | 持久化 | 中（自带） | 需自己加 | 强（Checkpointer） |
 | 流式 | 一般 | 强 | 强 |
 | 适合场景 | 流水线 | 协作讨论 | 生产级复杂工作流 |
-| 学习曲线 | 1 天上手 | 3 天 | 5 天 |
+| 学习曲线 | 低 | 中 | 中高 |
 
 ## 7. 多 Agent 反模式
 
@@ -359,7 +584,16 @@ to_engineer = create_handoff_tool(agent_name="engineer")
 4. 没有评测机制（多 Agent 出错你都不知道哪步错的）
 5. 团队还没把单 Agent 玩熟
 
-**Anthropic 官方说过**："多 Agent 是 LLM 工程的最后手段，不是默认选择。"
+**Anthropic 的建议**（可查证，出处见 §13）：
+
+- 《Building Effective Agents》：*"When building applications with LLMs, we recommend finding the simplest solution possible, and only increasing complexity when needed."*——**先找最简单可行的方案**，复杂度只在确实需要时才往上加（很多场景根本不需要 Agent 系统）。
+- 《How we built our multi-agent research system》：多 Agent 被描述为**有效但昂贵**——
+  原文数据是 "agents typically use about **4×** more tokens than chat interactions, and
+  multi-agent systems use about **15×** more tokens than chats"。作者同时指出，
+  多 Agent 只在"任务价值高到能覆盖这部分额外成本"时才划算。
+
+> 所以正确的顺序是：**单 Agent 做到瓶颈了，再上多 Agent**。
+> 具体倍数以官方原文为准，你的场景可能差很多——自己实测（见 §9.1）。
 
 ## 8. Agent 间通信协议
 
@@ -396,16 +630,23 @@ to_engineer = create_handoff_tool(agent_name="engineer")
 ```python
 from crewai import Agent, Task, Crew, Process
 from crewai_tools import SerperDevTool, ScrapeWebsiteTool
+
+LLM = "anthropic/claude-sonnet-5-5"   # 不写 llm 会用 CrewAI 内置的默认模型（旧名，别依赖）
+
 search, scrape = SerperDevTool(), ScrapeWebsiteTool()
 
 industry = Agent(role="行业分析师", goal="给出 {ticker} 所在行业 5 年趋势",
-                 backstory="麦肯锡 TMT 出身", tools=[search, scrape], verbose=True)
+                 backstory="麦肯锡 TMT 出身。只做行业分析，绝不给买卖建议。",
+                 llm=LLM, tools=[search, scrape], verbose=True)
 finance = Agent(role="财报分析师", goal="解析 {ticker} 最新季报",
-                backstory="CFA 三级，擅长拆解利润表", tools=[search, scrape], verbose=True)
+                backstory="CFA 三级，擅长拆解利润表。只读财报，不给结论。",
+                llm=LLM, tools=[search, scrape], verbose=True)
 risk = Agent(role="风险分析师", goal="列 {ticker} 三大风险",
-             backstory="前央行金融稳定局", tools=[search, scrape], verbose=True)
+             backstory="前央行金融稳定局。只列风险，不做投资建议。",
+             llm=LLM, tools=[search, scrape], verbose=True)
 advisor = Agent(role="投资顾问", goal="给出明确的 BUY/HOLD/SELL 建议",
-                backstory="20 年公募基金经理", verbose=True)
+                backstory="20 年公募基金经理。只综合上面三份产出并给结论，不自行搜索。",
+                llm=LLM, verbose=True)
 
 t1 = Task(description="分析 {ticker} 所在行业的趋势与对手", agent=industry,
           expected_output="行业 5 年趋势 + 主要对手 SWOT")
@@ -425,7 +666,52 @@ print(crew.kickoff(inputs={"ticker": "NVDA"}))
 
 - 各 Agent 是否守在自己角色（risk 别去写买卖建议）
 - 引用是否真实存在（要主动核查）
-- token 总量（这种任务 1 次约 8-15k token）
+- token 总量（**这属于示例量级，实际数值以你自己的实测为准**，别当常数用）
+
+> 具体怎么拿 token 数：见 §9.1「怎么量 token 成本」。
+
+### 9.1 怎么量 token 成本
+
+多 Agent 最贵的不是某一次调用，而是**每个 Agent 都带着完整历史重复读一遍**。
+所以量 token 不是可选项，是"该不该上多 Agent"的决策依据。
+
+**AutoGen**：usage 挂在 **model client** 上，跑完直接读（`total_usage()` 是方法不是属性）：
+
+```python
+result = await team.run(task="评审需求：…")
+usage = model.total_usage()          # RequestUsage(prompt_tokens=..., completion_tokens=...)
+print("prompt:", usage.prompt_tokens, "completion:", usage.completion_tokens)
+print("合计:", usage.prompt_tokens + usage.completion_tokens)
+```
+
+> 注意：`TaskResult` 本身**没有** `usage` 属性（只有 `.messages` / `.stop_reason`），
+> token 数要从你传进去的 `model_client` 上取。
+
+**CrewAI**：跑完 kickoff 后读 `crew.usage_metrics`
+（1.x 的字段名是 `usage_metrics`，里面有 `total_tokens` / `prompt_tokens` /
+`completion_tokens` / `successful_requests`；版本间字段名可能微调，
+不确定时直接 `print(crew.usage_metrics)` 看实际结构最稳）：
+
+```python
+result = crew.kickoff(inputs={"ticker": "NVDA"})
+print(crew.usage_metrics)      # UsageMetrics(total_tokens=..., prompt_tokens=..., completion_tokens=...)
+```
+
+**LangGraph**：`create_agent` / `create_react_agent` 返回的图支持传 `stream_mode="updates"`
+拿到每一步的产出；token 数同样从消息的 `usage_metadata` 里读：
+
+```python
+for msg in result["messages"]:
+    usage = getattr(msg, "usage_metadata", None)
+    if usage:
+        print(usage.get("input_tokens"), usage.get("output_tokens"))
+```
+
+**怎么算"多 Agent 的倍数"**：同一份任务，
+① 用**一个** Agent + 全部工具跑一遍，记 token 数 `single`；
+② 用 N 个 Agent 跑同一份任务，记 token 数 `multi`；
+③ 倍数 = `multi / single`。
+这个比值就是多 Agent 的真实成本代价——**务必自己实测**，别引用别人的数字。
 
 ## 10. 练习
 
@@ -459,7 +745,9 @@ print(crew.kickoff(inputs={"ticker": "NVDA"}))
 | worker 输出互相覆盖 | 共享 state 都写同一个 key | 每个 worker 写独立 key，或用 `Annotated[list, operator.add]` 汇总 |
 | 并行结果只剩最后一个 | 汇总节点没有 reducer | 汇总字段挂 reducer，否则后写的覆盖先写的 |
 | token 成本失控 | 每个 Agent 都带完整历史与长 prompt | 共享「事实层」检索结果，各 Agent 只带自己角色片段 |
-| AutoGen 示例跑不起来 | 还在抄 v0.2 的老 API | v0.4 是全新 API（`AssistantAgent` / `Runtime`），照官方最新示例抄 |
+| AutoGen 示例跑不起来 | 还在抄 v0.2 的老 API | v0.4 是全新 API（`AssistantAgent` / `Runtime`），照官方最新示例抄；`GroupChat` 已是 v0.2 旧名，改用 `RoundRobinGroupChat` / `SelectorGroupChat` |
+| `await team.run_stream(...)` 报 TypeError | 把 async generator 当普通协程 await 了 | `run_stream` 用 `async for`；要一次拿全量结果才用 `await team.run(...)` |
+| `ModuleNotFoundError: No module named 'docker'` | 只装了 `autogen-ext[openai]` | 代码执行沙箱要另装 `pip install "autogen-ext[docker]"`，并把 executor 传给 `CodeExecutorAgent` |
 | 报告里的引用是编的 | 没有「引用必须真实」的校验 | 让 critic Agent 专门核对引用，或加 URL 存在性检查 |
 | 代码执行 Agent 跑飞 | Docker executor 没有资源限制 | `--network none`、只读文件系统、内存与超时上限 |
 
@@ -469,9 +757,14 @@ print(crew.kickoff(inputs={"ticker": "NVDA"}))
 
 - CrewAI 文档：<https://docs.crewai.com>
 - Microsoft AutoGen 文档（v0.4）：<https://microsoft.github.io/autogen>
+  —— ⚠️ 上游仓库 `microsoft/autogen` **已归档**（2026-11）；包仍在 PyPI 维护到 0.7.x，
+  后继框架是 **Microsoft Agent Framework**，社区分支见 **AG2**（<https://github.com/ag2ai/ag2>）
 - LangChain 多 Agent 文档（Supervisor / Handoff / Subagent）：<https://docs.langchain.com/oss/python/langchain/multi-agent>
-- `langchain-ai/langgraph-supervisor` —— Supervisor 模式的官方实现：<https://github.com/langchain-ai/langgraph-supervisor>
-- Anthropic《How we built our multi-agent research system》—— 多 Agent 的工程细节与成本：<https://www.anthropic.com/engineering/multi-agent-research-system>
+- `langchain-ai/langgraph-supervisor` —— ⚠️ **已归档**（2026-07 停更），官方 README 已明言
+  不再主推该库、建议改用 tool-calling（agent-as-tool）方式实现 supervisor。
+  现在请直接看上面的 LangChain 多 Agent 文档，或本篇 §5.1.1：<https://github.com/langchain-ai/langgraph-supervisor>
+- Anthropic《Building Effective Agents》（先找最简单方案 / workflow 与 agent 的区分）：<https://www.anthropic.com/research/building-effective-agents>
+- Anthropic《How we built our multi-agent research system》—— 多 Agent 的工程细节与成本（约 4× / 15× token 的原始出处）：<https://www.anthropic.com/research/multi-agent-research-system>
 - 延伸阅读 · **A2A 协议**（Agent-to-Agent，Agent 互操作的另一套标准，与 MCP 互补）：<https://a2a-protocol.org>
 
 下一周（第 08 篇），我们让 Agent 长出"手"——直接操作浏览器和电脑。

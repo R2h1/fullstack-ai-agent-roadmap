@@ -15,7 +15,7 @@ tags: [agent, from-scratch, anthropic-sdk, tool-use, mini-agent]
 prev: "[[01-Agent全景与5模式]]"
 next: "[[03-LangGraph入门]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 # 第 02 篇 · 手写 Agent，不用框架
@@ -229,6 +229,8 @@ def agent_stream(user_msg):
 ```python
 def compress_if_long(messages, threshold=80_000):
     # 简单做法：用 client.messages.count_tokens 估算
+    # ⚠️ 该接口的具体形态（入参、返回字段名）以官方文档为准：
+    #    <https://docs.anthropic.com/en/api/messages-count-tokens>
     tokens = client.messages.count_tokens(
         model=MODEL, messages=messages
     ).input_tokens
@@ -314,7 +316,7 @@ class Budget:
 
     def add(self, usage):
         self.steps += 1
-        # Sonnet 4.5 价格：$3/M input, $15/M output（示例）
+        # Sonnet 级模型价格（此处 $3/$15 为示例量级，以官方 pricing 页为准）
         self.cost += (usage.input_tokens * 3 + usage.output_tokens * 15) / 1_000_000
         if self.steps >= self.max_steps:
             raise RuntimeError(f"超步数限制 {self.max_steps}")
@@ -480,7 +482,7 @@ class MiniAgent:
 
 - Anthropic API 文档 · Tool use：<https://docs.anthropic.com/en/docs/agents-and-tools/tool-use>
 - Anthropic API 文档 · Streaming：<https://docs.anthropic.com/en/api/messages-streaming>
-- Anthropic Cookbook · `tool_use` 章（含多工具并行示例）：<https://github.com/anthropics/anthropic-cookbook>
+- Anthropic Cookbook · `tool_use` 章（含多工具并行示例）：<https://github.com/anthropics/claude-cookbooks>
 - `anthropics/claude-agent-sdk-python` —— 工业级主循环、权限与 hook 的参考实现：<https://github.com/anthropics/claude-agent-sdk-python>
 - 本路线第 01 篇（5 模式）、第 05 篇（给 mini-agent 接 MCP）
 

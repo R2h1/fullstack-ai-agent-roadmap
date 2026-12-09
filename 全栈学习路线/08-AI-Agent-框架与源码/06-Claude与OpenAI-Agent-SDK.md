@@ -15,12 +15,12 @@ tags: [claude-agent-sdk, openai-agents-sdk, handoff, guardrail, hook, agent-sdk�
 prev: "[[05-MCP协议详解]]"
 next: "[[07-多Agent协作]]"
 created: 2026-06-19
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 # 第 06 篇 · Claude Agent SDK 与 OpenAI Agents SDK
 
-> 2025 年底，Anthropic 和 OpenAI **同期推出官方 Agent SDK**。它们把第 02 篇你手写的"循环 + 工具 + handoff + guardrail"打磨成了开箱即用的库。本周对比学习两家。
+> 2025 年，OpenAI（3 月）与 Anthropic（9 月把 Claude Code SDK 改名 Claude Agent SDK）**先后推出官方 Agent SDK**。它们把第 02 篇你手写的"循环 + 工具"打磨成了开箱即用的库；handoff / guardrail / hook 则是 SDK 新带来的抽象。本周对比学习两家。
 
 ---
 
@@ -39,7 +39,7 @@ LangGraph 是社区事实标准，但：
 
 ### 设计哲学
 
-> "**把 Claude Code 的内核开放出来。**"——Anthropic, 2025
+> "**把 Claude Code 的内核开放出来。**"——官方仓库 README 的定位（链接见 §九）
 
 Claude Agent SDK 的循环 = Claude Code 的循环：
 - 主循环 + tool_use
@@ -68,14 +68,16 @@ async def main():
 anyio.run(main)
 ```
 
-`query` 默认带一组**内置 tools**（read_file / write_file / bash / web_search 等，可关），跑起来就是个 mini Claude Code。
+`query` 默认带一组**内置 tools**（Claude Code 工具集：`Read` / `Write` / `Edit` / `Bash` / `WebSearch` / `Grep` / `Glob` / `Task` 等，可关），跑起来就是个 mini Claude Code。
 
 ### 自定义 Tool
 
-```python
-from claude_agent_sdk import query, tool, ClaudeAgentOptions
+自定义工具走 **in-process SDK MCP server**：`@tool` 装饰器定义 → `create_sdk_mcp_server` 打包 → 注册进 `mcp_servers`。工具全限定名是 `mcp__<server名>__<tool名>`。
 
+```python
 import ast, math
+from claude_agent_sdk import (query, tool, create_sdk_mcp_server,
+                              ClaudeAgentOptions, AssistantMessage, TextBlock)
 
 _ALLOWED_NODES = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant,
                   ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
@@ -96,59 +98,112 @@ async def calc(args):
     except Exception as e:
         return {"content": [{"type": "text", "text": f"计算失败: {e}"}]}
 
+# 坑：@tool 对象不能塞进 ClaudeAgentOptions(tools=[...])——tools 字段收的是
+# 内置工具名列表/预设；自定义工具必须经 create_sdk_mcp_server 注册进 mcp_servers，
+# 否则构造不报错但 Claude 永远看不到这个工具（静默失效）。
+server = create_sdk_mcp_server(name="my-tools", tools=[calc])
+
 options = ClaudeAgentOptions(
     system_prompt="你是一个严谨助理",
-    tools=[calc],
-    allowed_tools=["calc"],   # 关掉默认工具
+    mcp_servers={"tools": server},
+    allowed_tools=["mcp__tools__calc"],   # 免权限确认（全限定名），不是注册工具
     model="claude-sonnet-5-5"
 )
 
 async def main():
     async for msg in query(prompt="(1+2)*3 等于几？", options=options):
-        print(msg)
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    print(block.text)
 ```
 
-> ⚠️ **工具安全**：Agent 的工具入参是**模型生成的**，等同于用户输入。`eval` 一次就可能执行任意代码（`__import__('os').system(...)`）。所以要么像上面那样用 `ast` 白名单把语法限死，要么改用 `simpleeval` / `sympy`，要么只暴露固定粒度的 `add/sub/mul/div` 工具。Claude Agent SDK 的 `allowed_tools` 只控制"能不能调"，**不控制"调了会不会出事"**。
+> ⚠️ **工具安全**：Agent 的工具入参是**模型生成的**，等同于用户输入。`eval` 一次就可能执行任意代码（`__import__('os').system(...)`）。所以要么像上面那样用 `ast` 白名单把语法限死（注意白名单≠万能：`Pow` 留着就有 `2**2000000` 挂死风险，生产再加指数上限或去掉 `Pow`），要么改用 `simpleeval` / `sympy`，要么只暴露固定粒度的 `add/sub/mul/div` 工具。另外 `allowed_tools` 只是**权限白名单**——让列出的工具免弹确认直接跑，**不控制工具可用性**（要禁工具用 `disallowed_tools`），更**不控制"调了会不会出事"**。
 
 ### Handoff（子 Agent）
 
-让一个 Agent 把任务交给另一个：
+Claude SDK **没有** `Agent` / `handoff` 这两个导出——它的子 Agent 机制是：`ClaudeAgentOptions(agents={...})` 声明子 Agent，主 Agent 通过内置 **Task 工具**把任务委派过去。委派像调工具，子 Agent 只带自己的 prompt + 任务描述，**不整段复制主对话历史**（成本可控）。
 
 ```python
-researcher = Agent(name="researcher", system_prompt="你只查资料",
-                    tools=[web_search])
-writer = Agent(name="writer", system_prompt="你只写文章",
-                tools=[handoff(researcher)])  # writer 可调 researcher
+import anyio
+from claude_agent_sdk import query, ClaudeAgentOptions, AgentDefinition
+
+options = ClaudeAgentOptions(
+    system_prompt="你是研究主管，需要查资料时用 Task 工具委派给 researcher 子 Agent",
+    agents={
+        "researcher": AgentDefinition(
+            description="只负责查资料，输出要点",   # 主 Agent 靠它决定何时委派
+            prompt="你是研究员。只查资料，输出 5 条要点，不写正文。",
+            tools=["WebSearch"],
+        ),
+    },
+    allowed_tools=["Task"],   # 放行委派入口
+    model="claude-sonnet-5-5"
+)
+
+async def main():
+    async for msg in query(prompt="调研 Anthropic 后写 300 字简介", options=options):
+        print(msg)
+
+anyio.run(main)
 ```
 
-主 Agent 调研究员就像调一个工具。
+主 Agent 调研究员就像调一个工具；想做 OpenAI 那种"移交后由对方接管对话"，得把子 Agent 包成自定义 MCP 工具自己搭。
 
 ### Hook（生命周期钩子）
 
-危险操作前拦下：
+危险操作前拦下。hook 的形状：`hooks: dict[事件名, list[HookMatcher]]`，事件名是 **PascalCase**（实测 `ClaudeAgentOptions.hooks` 接受的集合：`PreToolUse` / `PostToolUse` / `PostToolUseFailure` / `UserPromptSubmit` / `Stop` / `SubagentStop` / `SubagentStart` / `PreCompact` / `Notification` / `PermissionRequest`，和 Claude Code 同一套）；回调是 **async 函数**，签名 `(input_data: dict, tool_use_id: str | None, context) -> dict`；拦截返回 `hookSpecificOutput.permissionDecision: "deny"`。
 
 ```python
-def before_tool(name, args):
-    if name == "bash" and "rm -rf" in args.get("command", ""):
-        return {"deny": True, "reason": "禁止删除"}
+from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
+
+async def block_dangerous(input_data, tool_use_id, context):
+    # input_data["tool_name"] / input_data["tool_input"]，工具名是 Bash/Write 这种 PascalCase
+    if input_data["tool_name"] != "Bash":
+        return {}                      # 没意见必须返回 {}，别返回 None
+    command = input_data["tool_input"].get("command", "")
+    if "rm -rf" in command:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",          # allow / deny / ask
+                "permissionDecisionReason": "禁止删除类命令",
+            }
+        }
+    return {}
 
 options = ClaudeAgentOptions(
-    hooks={"pre_tool_use": before_tool}
+    allowed_tools=["Bash"],
+    hooks={"PreToolUse": [HookMatcher(matcher="Bash",
+                                       hooks=[block_dangerous])]},
 )
 ```
 
-类似 hook 还有 `pre_model`、`post_tool_use`、`on_message` 等——和 Claude Code 同一套。
+> 坑：`hooks={"pre_tool_use": fn}` 这种蛇形事件名 + 裸函数的写法实测直接 `TypeError`；拦截也不是 `{"deny": True, "reason": ...}`——返回结构以 `PreToolUseHookSpecificOutput`（TypedDict）为准。这套 hook 就是第 08 章项目 A（AutoCoder）「human approval / 危险操作隔离」的直接实现原型。
 
 ### Streaming + Interrupt
 
+流式消息是 `AssistantMessage` / `UserMessage` / `SystemMessage` / `ResultMessage` 这几种 dataclass，**没有** `msg.type` / `msg.text` 属性（实测 AttributeError）——正确姿势是按 `isinstance` 分派，再遍历 `msg.content` 里的内容块：
+
 ```python
+from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock
+
 async for msg in query(prompt="...", options=options):
-    if msg.type == "text":
-        print(msg.text, end="", flush=True)
-    elif msg.type == "tool_use":
-        print(f"\n[调用工具] {msg.name}({msg.input})")
-    # 用户按 Esc → 调 client.interrupt()
+    if isinstance(msg, AssistantMessage):
+        for block in msg.content:
+            if isinstance(block, TextBlock):
+                print(block.text, end="", flush=True)
+            elif isinstance(block, ToolUseBlock):
+                print(f"\n[调用工具] {block.name}({block.input})")
 ```
+
+> 想中断（用户按 Esc）：`query()` 只返回迭代器，拿不到 client——`interrupt()` 在 **`ClaudeSDKClient`** 上。要中断就换成客户端形态：
+> ```python
+> async with ClaudeSDKClient(options=options) as client:
+>     await client.query("...")
+>     async for msg in client.receive_response():
+>         ...   # 另一个协程里 await client.interrupt()
+> ```
 
 ### 接 MCP
 
@@ -186,7 +241,7 @@ from agents import Agent, Runner
 agent = Agent(
     name="Helper",
     instructions="你是一个友善助理",
-    model="gpt-6.2-sol"
+    model="gpt-5"
 )
 
 result = Runner.run_sync(agent, "你好，介绍一下自己")
@@ -230,7 +285,7 @@ print(result.final_output)        # 由 Billing 接管后的回答
 print(result.last_agent.name)     # "Billing"
 ```
 
-handoff **会把完整对话历史**一起交给目标 Agent，比 Claude SDK 的 handoff 更"换人"。
+handoff **会把完整对话历史**一起交给目标 Agent（可用 `input_filter` 裁剪），比 Claude SDK 的 Task 委派更"换人"。
 
 ### Guardrail（输入/输出守门）
 
@@ -282,11 +337,11 @@ async with MCPServerStdio(
 
 | 维度 | Claude Agent SDK | OpenAI Agents SDK |
 |---|---|---|
-| 核心抽象 | `query` + tools + hooks | `Agent` + `Runner` + `handoff` |
+| 核心抽象 | `query` + MCP tools + hooks | `Agent` + `Runner` + `handoff` |
 | 心智模型 | "增强版 Claude Code" | "多 Agent + 守门 + tracing" |
-| 内置工具 | read/write/bash/search 一堆 | 无（自己加） |
-| Handoff | tool 形式调子 Agent | **一等公民**，状态完整迁移 |
-| Guardrail | hook（pre_tool_use） | input/output guardrail |
+| 内置工具 | Claude Code 工具集一堆（Read/Write/Edit/Bash/WebSearch/Task…） | 有 hosted 工具（WebSearch/FileSearch/Shell 等，需 Responses API 宿主执行），本地工具自己加 |
+| Handoff | 子 Agent：`options.agents` + Task 工具（委派，不整段搬历史） | **一等公民**，状态完整迁移（input_filter 可裁剪） |
+| Guardrail | hook（`PreToolUse` 等） | input/output guardrail |
 | Tracing | 自己加 / Studio | **平台原生 Traces** |
 | MCP | 原生 | 原生 |
 | Streaming | 原生 | 原生 |
@@ -319,27 +374,36 @@ async with MCPServerStdio(
 
 ```python
 import anyio
-from claude_agent_sdk import query, tool, ClaudeAgentOptions
+from claude_agent_sdk import (query, tool, create_sdk_mcp_server,
+                              ClaudeAgentOptions, AssistantMessage, TextBlock)
 
-@tool("web_search", "搜网页", {"q": str})
-async def web_search(args):
-    # 调 Brave Search API（略）
+def fake_search(q: str) -> str:
+    """占位假搜索——生产换成 Brave Search API（申请 key 后 requests 调用即可）"""
+    return f"[假结果] {q}：1) 2021 年成立 2) Claude 系列模型 3) 总部旧金山"
+
+@tool("search_demo", "搜网页", {"q": str})
+async def search_demo(args):
     return {"content": [{"type": "text", "text": fake_search(args["q"])}]}
 
+server = create_sdk_mcp_server(name="research-tools", tools=[search_demo])
+
 SYS = """你是研究员。流程：
-1. 用 web_search 查公司信息（最多 3 次）
+1. 用 search_demo 查公司信息（最多 3 次）
 2. 写 300 字报告
 3. 自我审视：信息准确否？需要再查否？
 4. 终稿用 markdown 输出
 """
 
-options = ClaudeAgentOptions(system_prompt=SYS, tools=[web_search],
-                                allowed_tools=["web_search"])
+options = ClaudeAgentOptions(system_prompt=SYS,
+                             mcp_servers={"research-tools": server},
+                             allowed_tools=["mcp__research-tools__search_demo"])
 
 async def main():
     async for msg in query(prompt="调研：Anthropic 公司", options=options):
-        if msg.type == "text":
-            print(msg.text, end="", flush=True)
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    print(block.text, end="", flush=True)
 
 anyio.run(main)
 ```
@@ -349,26 +413,37 @@ anyio.run(main)
 ```python
 from agents import Agent, Runner, function_tool
 
+def fake_search(q: str) -> str:
+    """同实现 1 的占位假搜索"""
+    return f"[假结果] {q}：1) 2021 年成立 2) Claude 系列模型 3) 总部旧金山"
+
 @function_tool
 def web_search(q: str) -> str:
     return fake_search(q)
 
-researcher = Agent(name="Researcher",
-                    instructions="查公司信息，输出 5 条要点",
-                    tools=[web_search])
+# 坑：移交后由「目标 Agent 自己的 handoffs」决定下一步。若只给 Lead 挂三个
+# 平级 handoff、Researcher 不带下游，控制权到了 Researcher 就断了——
+# final_output 只会是 Researcher 的要点，Writer/Reviewer 根本轮不到。
+# 所以按流水线接龙：Researcher→Writer→Reviewer。
+reviewer = Agent(name="Reviewer", instructions="审稿，输出 PASS 或 FAIL+理由")
 
 writer = Agent(name="Writer",
-                instructions="把要点写成 300 字报告")
+               instructions="把要点写成 300 字报告，然后交给 Reviewer 审",
+               handoffs=[reviewer])
 
-reviewer = Agent(name="Reviewer",
-                  instructions="审稿，给 PASS 或 FAIL+理由",
-                  handoffs=[writer])  # FAIL 时把任务交回 writer
+researcher = Agent(name="Researcher",
+                   instructions="查公司信息，输出 5 条要点，然后交给 Writer",
+                   tools=[web_search],
+                   handoffs=[writer])
 
-main = Agent(name="Lead",
-              instructions="先 handoff 给 Researcher，再交 Writer，再交 Reviewer。",
-              handoffs=[researcher, writer, reviewer])
+lead = Agent(name="Lead",
+             instructions="收到调研需求直接 handoff 给 Researcher。",
+             handoffs=[researcher])
 
-print(Runner.run_sync(main, "调研：Anthropic 公司").final_output)
+result = Runner.run_sync(lead, "调研：Anthropic 公司")
+print(result.final_output)
+print(result.last_agent.name)   # 验收预期：链走通时是 "Reviewer"；
+                                # 打开 OpenAI Traces 页看移交路径是否 Lead→Researcher→Writer→Reviewer
 ```
 
 ### 对比观察
@@ -399,29 +474,29 @@ print(Runner.run_sync(main, "调研：Anthropic 公司").final_output)
 
 | 错误现象 | 原因 | 解决 |
 |---|---|---|
-| 自定义 tool 一直不被调用 | `allowed_tools` 没包含该工具名 | Claude 侧必须显式写 `allowed_tools=["calc"]`；OpenAI 侧确认工具已进 agent |
+| 自定义 tool 一直不被调用 | Claude 侧：工具没经 `create_sdk_mcp_server` 注册进 `mcp_servers`，或 `allowed_tools` 里没写 `mcp__<server>__<tool>` 全限定名 | 先确认注册路径（塞 `options.tools=[...]` 是无效注册）；`allowed_tools` 只是免确认白名单，要写全限定名。OpenAI 侧确认工具已进 agent |
 | handoff 了但模型还在原 Agent 跑 | handoff 工具没被触发，或描述不清 | handoff 的 description 要写清「何时移交」，并确认它在工具列表里 |
 | 两个 Agent 无限互相 handoff | 没有移交次数上限 | 记录移交次数，超限强制转人工；或规定单向移交链条 |
 | 成本比单 Agent 高好几倍 | 每个 Agent 都带完整 system + 全量历史 | 共享「事实层」（检索结果），各 Agent 只带自己角色片段 |
 | guardrail 只挡输入不挡输出 | 只实现了输入校验 | 输入、输出双向校验（OpenAI Agents SDK 有 input / output guardrail） |
 | 两家 API 写法混着来 | Claude 的 hook 与 OpenAI 的 guardrail 语义不同 | 对照 §四 的表；先只用一家跑通，再换第二家 |
-| 子 Agent 的 trace 是断裂的 | 没有传递会话/用户标识 | 把 `user_id` / `thread_id` 透传给每个子 Agent，trace 才能串成树 |
+| 子 Agent 的 trace 是断裂的 | 没有共享同一条 trace | OpenAI 侧：`trace(workflow_name, trace_id=..., group_id=..., metadata=...)` 让子 Agent 跑在同一条 trace / group_id 下才能串成树；Claude 侧看 `session_id` / `parent_tool_use_id` |
 
 ---
 
 ## 九、📚 参考与延伸阅读
 
 - Claude Agent SDK 文档与示例：<https://github.com/anthropics/claude-agent-sdk-python>
-- Anthropic Claude Code SDK 文档：<https://docs.claude.com/en/docs/claude-code/sdk>
+- Anthropic Agent SDK 文档：<https://platform.claude.com/docs/en/agent-sdk/python>（官方 README 现行指向；旧 `docs.claude.com/en/docs/claude-code/sdk` 已弃用）
 - OpenAI Agents SDK 文档（handoff / guardrail / tracing）：<https://openai.github.io/openai-agents-python>
 - `openai/openai-agents-python` 仓库：<https://github.com/openai/openai-agents-python>
 - 本路线第 02 篇（手写）、第 04 篇（LangGraph）、第 05 篇（MCP）
 
 ---
 
-## 十、第 08 章总结：你现在会什么
+## 十、阶段小结（01~06）：你现在会什么
 
-走完第 01~06 篇：
+走完第 01~06 篇（本章还有 07~12 篇，别停）：
 
 1. **会判断**何时用 workflow / agent / 多 agent（第 01 篇）
 2. **能从零手写**一个 mini-agent（第 02 篇）
@@ -429,6 +504,6 @@ print(Runner.run_sync(main, "调研：Anthropic 公司").final_output)
 4. **会写 MCP server** 并接到 Claude Desktop / Cursor / 自家 Agent（第 05 篇）
 5. **会用官方 SDK**（Claude / OpenAI）以最少代码搭 Agent（第 06 篇）
 
-> 这一章是整条路线的"皇冠"——后面的 RAG、Eval、生产部署，都是给这章里写出来的 Agent 加 buff。
+> Agent 是整条路线的"皇冠"——本章后续的评测（第 09 篇）、可观测性（第 10 篇）、源码与 mini-sdk（第 11~12 篇），以及第 09 章毕业实战，都是给这章里写出来的 Agent 加 buff。想给 Agent 一颗"会查资料的脑子"（RAG），回看第 07 章第 04 篇《RAG 完整实现》。
 
-下一章预告：**第 09 章 RAG 与向量检索**——给你的 Agent 一颗"会查资料的脑子"。
+下一篇预告：**第 07 篇 多 Agent 协作（CrewAI / AutoGen）**——从一个 Agent 到一群 Agent。

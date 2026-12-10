@@ -468,7 +468,7 @@ updated: 2026-12-09
 
 ### e2b-dev/awesome-ai-agents ⭐
 - URL：https://github.com/e2b-dev/awesome-ai-agents
-- Star：约 31k（2026-12 实测）
+- Star：约 31.3k（2026-12 实测）
 - 难度：🟢 入门
 - 学习要点：按"开源 / 闭源 / 框架 / 应用 / benchmark"分类的 Agent 全景索引。
 - 推荐理由：每周翻一次掌握行业脉搏。

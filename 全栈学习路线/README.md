@@ -119,7 +119,7 @@ graph TD
 6. [You Don't Know JS Yet](https://github.com/getify/You-Dont-Know-JS)
 7. [React 中文文档](https://zh-hans.react.dev/) + [React 技术揭秘（卡颂）](https://react.iamkasong.com/)
 8. [FastAPI 中文文档](https://fastapi.tiangolo.com/zh/)
-9. [Anthropic Docs](https://docs.anthropic.com/) + [Cookbook](https://github.com/anthropics/anthropic-cookbook)
+9. [Anthropic Docs](https://docs.anthropic.com/) + [Cookbook](https://github.com/anthropics/claude-cookbooks)
 10. [build-your-own-x](https://github.com/codecrafters-io/build-your-own-x)
 
 ## ✅ 进度追踪

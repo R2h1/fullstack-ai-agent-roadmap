@@ -123,13 +123,13 @@ Easy-vibe 是一种项目气质，不是分类。它的特征只有四条：
 | **karpathy/llm.c** | C + CUDA | 不依赖 PyTorch 的 LLM |
 | **karpathy/llama2.c** | ~700 行 | 推理引擎本质 |
 | **rasbt/LLMs-from-scratch** | 章节代码 | 从零搭 LLM 的教科书 |
-| **anthropic-cookbook/patterns/agents** | ~200 行 / 模式 | 5 个核心 Agent 模式 |
+| **claude-cookbooks/patterns/agents** | ~200 行 / 模式 | 5 个核心 Agent 模式 |
 | **assafelovic/gpt-researcher** | 中等 | 研究型 Agent 结构 |
 | **paul-gauthier/aider** Tier 1 file | 单文件入口 | 命令行编码 Agent |
 | **Doriandarko/o1-engineer** | 小 | 推理模型工程化 |
 | **simonw/llm** | 中等 | 命令行 LLM 工具链 |
 
-**强烈建议路径**：先 nanoGPT 跑通 → 读 anthropic-cookbook 5 模式 → 自己实现一个最小 Agent。
+**强烈建议路径**：先 nanoGPT 跑通 → 读 claude-cookbooks 5 模式 → 自己实现一个最小 Agent。
 
 ---
 
